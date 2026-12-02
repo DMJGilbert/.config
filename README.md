@@ -104,7 +104,7 @@ Notes:
 │   └── rubecula.nix          # btrfs + impermanence-ready layout
 ├── modules/                  # Reusable NixOS modules (local.* option namespace)
 │   ├── hardware/             # amdGraphics, intelGraphics, laptop, server
-│   ├── features/             # ccache, docker, ollama
+│   ├── features/             # ccache, docker, llama-swap
 │   ├── profiles/             # server meta-profile
 │   └── services/             # All homelab services
 ├── overlays/                 # Package overlays (HA Lovelace modules, cross-seed, …)
@@ -120,6 +120,7 @@ Notes:
 │   ├── nixos.nix             # NixOS system user (incl. authorized SSH keys)
 │   ├── sops.nix              # User-level sops secrets (claude.yaml)
 │   ├── claude-code.nix       # Claude Code symlinks + agent-memory wiring
+│   ├── opencode.nix          # opencode on the local model + tailnet-only web UI
 │   └── config/               # Dotfiles: nvim, zsh, sketchybar, wezterm, claude
 └── secrets/                  # Age-encrypted sops secrets
     ├── claude.yaml           # Cross-host secrets (HASS, GitHub, Obsidian)
@@ -133,7 +134,27 @@ Notes:
 - **nix-darwin** for system configuration
 - **Homebrew** integration for casks and GUI applications (Docker, Flutter, Obsidian, WezTerm, etc.)
 - **AeroSpace** tiling window manager with SketchyBar status bar
-- **Ollama** local LLM inference (`qwen2.5-coder:7b-base`)
+- **Local LLM** via llama-swap + llama-server (Metal, nixpkgs llama.cpp) on `127.0.0.1:8080`:
+  Qwen3.6-35B-A3B (fast baseline) and Qwen3.8-27B (dense, slower, stronger judgement).
+  One model is loaded at a time, on demand, and unloaded when idle (10 minutes for Qwen3.6,
+  an hour for Qwen3.8) so its ~21 GB returns to macOS. Model files are pinned to a Hugging Face commit and SHA-256, the generated
+  llama-swap config is test-started at build time, and per-request activity (tokens, speed)
+  is kept in `~/Library/Application Support/llama-swap-activity.db` and shown at
+  `http://127.0.0.1:8080/ui`. Used by `ccode-local` (Claude Code) and opencode (from
+  numtide/llm-agents.nix), whose `guard.ts` plugin blocks file writes through bash and hands
+  commits, merges and conflict choices back. Main sessions delegate: they have no search
+  tools, and the `delegate.ts` plugin sends bash searches to the `explore` subagent and
+  test, build and lint runs to `tester`, so the slow model's context stays short.
+  The opencode web UI listens on the tailnet address only (`http://<tailnet-ip>:4096`, user
+  `opencode`); its password is in `~/.local/state/opencode-web/password`.
+  For unattended runs, `ocwt <name>` makes a worktree on `overnight/<name>`; open it in the
+  web UI, pick the `overnight` agent and point it at a `docs/plans/<task>.md` checklist. It
+  hands each item to a `worker` subagent and has `tester` re-run worker's check before
+  ticking it (each child session can be opened from the parent). It never waits for approval (asks become denies, recorded as BLOCKED), and the `overnight.ts`
+  plugin continues it between items and notifies the phone through a Home Assistant webhook
+  whose URL goes in `~/.local/state/opencode-web/notify-url` (readable, not writable, by the
+  sandboxed agent). Compare models and runs with
+  `scripts/opencode-trial-report.py`.
 - Touch ID for sudo authentication
 
 ### NixOS homelab (rubecula)
@@ -199,18 +220,22 @@ Notes:
 
 User-invocable skills (live in `users/darren/config/claude/`):
 
-| Skill                      | Purpose                                                           |
-| -------------------------- | ----------------------------------------------------------------- |
-| `/commit`                  | Generate conventional commit for staged changes                   |
-| `/fix [problem]`           | Problem-solving with RIPER workflow                               |
-| `/retrospective`           | Review session for learnings, update agent memories               |
-| `/code-review [--comment]` | Review changed code for correctness bugs; `--comment` posts to PR |
-| `/review`                  | Code review (built-in)                                            |
-| `/riper-review`            | Saved RIPER workflow: parallel security + bug + quality fan-out   |
-| `/deep-research`           | Saved workflow: multi-source research fan-out                     |
-| `/migration-audit`         | Saved workflow: per-module parallel scan for large migrations     |
+| Skill                 | Purpose                                                                 |
+| --------------------- | ----------------------------------------------------------------------- |
+| `/riper`              | Structured workflow: research, options, plan, approval, execute, review |
+| `/riper-review [ref]` | Saved workflow: 4 parallel reviewers + lint, findings verified          |
+| `/commit`             | Generate conventional commit for staged changes                         |
+| `/comments [path]`    | Comment-hygiene pass on changed files; never commits                    |
+| `/retrospective`      | Manual: fold a session's learnings into agent memory                    |
+| `/code-review`        | Built in: diff review at an effort level                                |
+| `/security-review`    | Built in: security review of pending changes                            |
 
 Path-scoped language rules in `users/darren/config/claude/rules/` auto-load when matching files are touched (nix, rust, dart, typescript, ui, hass, python, sh, markdown).
+
+Rules shared by Claude Code and opencode (git, working style, comments, verification) live in
+`users/darren/config/conventions.md`: CLAUDE.md imports it and opencode loads it as its AGENTS.md.
+opencode gets its own lighter kit in `users/darren/config/opencode/`: `riper`, `commit` and
+`comments` skills, a read-only `reviewer` subagent and a `/review` command.
 
 ## Key Dependencies
 

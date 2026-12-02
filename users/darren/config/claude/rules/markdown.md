@@ -8,7 +8,7 @@ paths:
 
 ## Style
 
-- Format with `prettier --write` (auto-applied via hooks)
+- Format with `prettier --write` (auto-applied after edits in repos that configure it)
 - Lint with `markdownlint-cli2` against the repo's `.markdownlint-cli2.yaml`
 - Use ATX headings (`#`/`##`/`###`); no setext underlines
 - Heading hierarchy: don't skip levels (no `#` → `###`)

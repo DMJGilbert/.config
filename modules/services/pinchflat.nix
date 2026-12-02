@@ -1,6 +1,7 @@
 {
   config,
   lib,
+  pkgs,
   isLinux,
   ...
 }: let
@@ -48,8 +49,11 @@ in
 
       systemd.services.pinchflat.serviceConfig.UMask = "0002";
 
+      # Upstream pinchflat is marked insecure (CVEs in its dependencies);
+      # nixpkgs recommends this maintained fork, which keeps its SQLite schema.
       services.pinchflat = {
         enable = true;
+        package = pkgs.pinchflat-ngx;
         selfhosted = true;
         openFirewall = false;
         inherit (cfg) port mediaDir;

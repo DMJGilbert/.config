@@ -3,25 +3,35 @@
 usage: render.py GEOMETRY.json OUT.svg [--mode iso|plan]
                  [--wall-height CM] [--front-height CM]
                  [--tiles TILES.json --layout landscape|portrait|scene]
-                 [--people PEOPLE.json]
-                 [--focus FOCUS.json | --thumb ROOM] [--aspect W/H]
+                 [--home HOME.json] [--people PEOPLE.json]
+                 [--offline WATCHED.json]
+                 [--focus FOCUS.json --aspect W/H]
                  [--style CSS]
 
 GEOMETRY.json is geometry.nix serialised: room polygons, wall openings,
 furniture boxes and device boxes (raised by a `base` height) in centimetres
-in the reference frame, plus a display rotation. TILES.json maps room ids
-to the icon of each of their tiles (an isometric model: lamp, tv, speaker);
-the strips are laid out around the drawing and joined to their room by a
-leader line. The `scene` layout draws the flat alone, with no strips.
---style embeds a stylesheet, for previews outside Home Assistant, which
-supplies its own.
+in the reference frame, plus a display rotation. TILES.json is tiles.nix
+serialised: per room id, its `tiles`, each with the `icon` of an isometric
+model (lamp, tv, speaker); `climate` if it shows readings by its name;
+`motion` and `timer` if it has a motion ring and a lights-off countdown.
+The strips are laid out around the drawing and joined to their room by a
+leader line. HOME.json is {"tiles": [{"icon"}]}, a strip for the home as a
+whole (weather, fixtures, the calendar) that belongs to no room; it sits
+below everything else, untitled and with no leader, its wide tiles filling
+the width with two lines of text beside the icon. WATCHED.json is
+[{"entity", "at": [x, y, z]} | {"entity", "room"}], devices that get a
+warning pin, shown while offline, at `at` or spread round their room's
+centre. The `scene` layout draws
+the flat alone, with no strips. --style embeds a stylesheet, for previews
+outside Home Assistant, which supplies its own.
 
 --focus crops a scene to some rooms for a room view's header, at --aspect.
 The rest of the flat is faded, and markers stand where the room's lights,
-switches and media players are. FOCUS.json is {"rooms": [ids], "markers":
-[{"kind": "light"|"switch"|"media", "name", "entity", "at": [x, y, z]}]},
-`at` in the reference frame like the geometry. --thumb crops a scene to one
-room, faded around it the same way, for a thumbnail.
+switches, fans, vacuums and media players are. FOCUS.json is {"rooms":
+[ids], "markers": [{"kind": "light"|"switch"|"fan"|"vacuum"|"media",
+"name", "entity", "at": [x, y, z]}]}, `at` in the reference frame like the
+geometry. With "id" and "tiles": [{"icon"}] it adds a strip of wide tiles
+under the crop, like the home strip, for the room's readings.
 
 Walls are derived, not drawn per room: the gaps between neighbouring rooms
 are closed (internal walls), an exterior wall is grown around the result,
@@ -40,21 +50,32 @@ the same way. Full-height wall tops go last: everything else is lower, so
 nothing can sit in front of them on screen.
 
 Element ids are stable so ha-floorplan rules can target them:
-`<room>.floor`, `<room>.leader`, `<room>.anchor`,
-`<room>.strip`, `<room>.title`, `<room>.temp`, `<room>.humidity`,
-`<room>.tile<k>`, `<room>.tile<k>.text`, `<room>.motion` for rooms with a
-motion sensor, `<room>.countdown` for rooms with a lights-off timer,
-`door.<name>` for each named door opening, `device.<name>` and
-`device.<name>.glow` for each device, each person's entity id for their
-badge, `<room>.rain` for outdoor rooms, `marker.<entity>`,
-`marker.<entity>.state` and `marker.<entity>.hit` for each marker, and
-`fp-scene` around the whole drawing for scene-wide state (daylight).
+
+- `<room>.floor`, and `<room>.rain` for outdoor rooms
+- for a room's strip: `<room>.strip`, `<room>.leader`, `<room>.anchor`,
+  `<room>.title` with `<room>.title.hit`, `<room>.temp`, `<room>.humidity`
+- for any strip `<id>` (a room's, the home strip `home`, a focus's info
+  strip): `<id>.tile<k>`, `<id>.tile<k>.text`, `<id>.tile<k>.hit`, and
+  `<id>.tile<k>.detail` on wide tiles
+- `<room>.motion` and `<room>.countdown` for rooms with a motion sensor or a
+  lights-off timer (not in a focus)
+- `door.<name>` for each named door opening; `device.<name>` and
+  `device.<name>.glow` for each device; each person's entity id for their
+  badge
+- `marker.<entity>`, `marker.<entity>.state` and `marker.<entity>.hit` for
+  each marker
+- `offline.<entity>` and `offline.<entity>.hit` for each watched device
+- `fp-scene` around the whole drawing, for scene-wide state (daylight)
+
+Rules bind taps to `.hit` elements: they have no children, and ha-floorplan
+listens on a rule's element and everything inside it.
 """
 
 import argparse
 import json
 import math
 import random
+from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -81,12 +102,17 @@ AWAY_SPACING = 70  # cm between away badges outside the front door
 RAIN_DROPS = 70  # drops over an outdoor room
 RAIN_HEIGHT = 160  # cm the rain falls from
 WINDOW_GLOW_BLUR = 8  # spread of daylight round a window, in drawing units
-MARKER_RADIUS = 30  # drawing units; a marker's disc
+# A marker's disc radius, as a share of a room header's crop width, which
+# a phone shows narrower than a wider screen does.
+MARKER_PHONE = 0.03
+MARKER_WIDE = 0.011
 MARKER_GLOW = 2.6  # a lit light's glow, in marker radii
 MARKER_FONT = 0.9  # a marker's name, in marker radii; its state is smaller
 MARKER_STATE_FONT = 0.85  # a marker's state, as a fraction of its name
 WIDEST_MARKER_STATE = "Unavailable"
 FOCUS_PAD = 0.04  # margin round focused rooms, as a fraction of their size
+HOME_ID = "home"  # element id prefix of the home's own strip
+MARGIN = 40  # drawing units round a whole drawing
 FADE_CLEARANCE = 14  # drawing units the fade keeps clear of focused walls
 
 COS30 = math.cos(math.radians(30))
@@ -453,19 +479,31 @@ def polygon_centroid(points):
     return c.x, c.y
 
 
-def door_pin(door, rooms, project, size):
+def indoor_area(rooms):
+    """The flat's floor, outdoor rooms aside."""
+    return unary_union([Polygon(r["polygon"]) for r in rooms if not r.get("outdoor")])
+
+
+def door_frame(door, indoor):
+    """A door's midpoint, its unit direction along the opening, and the unit
+    normal pointing out of `indoor`."""
+    (ax, ay), (bx, by) = door["from"], door["to"]
+    width = math.hypot(bx - ax, by - ay)
+    ux, uy = (bx - ax) / width, (by - ay) / width
+    nx, ny = -uy, ux
+    mx, my = (ax + bx) / 2, (ay + by) / 2
+    if indoor.contains(Point(mx + nx * EXTERIOR_WALL, my + ny * EXTERIOR_WALL)):
+        nx, ny = -nx, -ny
+    return (mx, my), (ux, uy), (nx, ny)
+
+
+def door_pin(door, indoor, project, size):
     """Map pin over a door's threshold, on the outside of the wall.
 
     Inside, the door is hidden behind the walls nearest the viewer; outside
     the flat nothing is drawn in front of it.
     """
-    (ax, ay), (bx, by) = door["from"], door["to"]
-    width = math.hypot(bx - ax, by - ay)
-    nx, ny = -(by - ay) / width, (bx - ax) / width
-    indoor = unary_union([Polygon(r["polygon"]) for r in rooms if not r.get("outdoor")])
-    mx, my = (ax + bx) / 2, (ay + by) / 2
-    if indoor.contains(Point(mx + nx * EXTERIOR_WALL, my + ny * EXTERIOR_WALL)):
-        nx, ny = -nx, -ny
+    (mx, my), _, (nx, ny) = door_frame(door, indoor)
     x, y = project(mx + nx * EXTERIOR_WALL, my + ny * EXTERIOR_WALL)
     r, rise = size * 0.3, size * 1.2
     # The door model fills a pin head about 0.38 of a tile across.
@@ -479,6 +517,53 @@ def door_pin(door, rooms, project, size):
         f'<circle class="fp-pin-head" cx="{x:.1f}" cy="{y - rise:.1f}" r="{r:.1f}"/>',
         f'<g class="fp-icon-model" stroke-width="{icon_tile * ICON_LINE:.2f}">{model}</g>',
         "</g>",
+        "</g>",
+    ]
+
+
+def offline_spots(watched, rooms, furniture, place, project, spacing):
+    """Screen point of each watched device: the floor under its `at`, or its
+    room's anchor, with the room's devices spread `spacing` apart across the
+    screen. A pin raised to a ceiling light's height would stand over the
+    room in front of it."""
+    by_id = {r["id"]: r for r in rooms}
+    unknown = sorted({d["room"] for d in watched if "room" in d} - set(by_id))
+    if unknown:
+        raise SystemExit(f"watched devices in unknown rooms: {', '.join(unknown)}")
+    in_room = {}
+    for d in watched:
+        if "room" in d:
+            in_room.setdefault(d["room"], []).append(d["entity"])
+    spots = {}
+    for d in watched:
+        if "at" in d:
+            spots[d["entity"]] = project(*place(d["at"][:2]))
+            continue
+        x, y = anchor(by_id[d["room"]], furniture, project)
+        peers = in_room[d["room"]]
+        i = peers.index(d["entity"])
+        spots[d["entity"]] = (x + spacing * (i - (len(peers) - 1) / 2), y)
+    return spots
+
+
+def offline_pin(entity, point, size):
+    """Warning pin over a device, which floorplan.css shows while it is
+    offline. Its head carries a "!"; taps bind to the disc round the head."""
+    x, y = point
+    r, rise = size * 0.16, size * 0.6
+    eid = f"offline.{escape(entity)}"
+    return [
+        f'<g id="{eid}" class="fp-offline">',
+        f'<ellipse class="fp-pin-shadow" cx="{x:.1f}" cy="{y:.1f}" rx="{r * 0.9:.1f}" ry="{r * 0.5:.1f}"/>',
+        '<g class="fp-pin">',
+        f'<line class="fp-pin-stem" x1="{x:.1f}" y1="{y:.1f}" x2="{x:.1f}" y2="{y - rise + r:.1f}"/>',
+        f'<circle class="fp-pin-head" cx="{x:.1f}" cy="{y - rise:.1f}" r="{r:.1f}"/>',
+        (
+            f'<text class="fp-offline-mark" x="{x:.1f}" y="{y - rise + r * 0.55:.1f}"'
+            f' style="font-size:{r * 1.6:.1f}px">!</text>'
+        ),
+        "</g>",
+        f'<circle id="{eid}.hit" class="fp-hit" cx="{x:.1f}" cy="{y - rise:.1f}" r="{r * 1.8:.1f}"/>',
         "</g>",
     ]
 
@@ -526,16 +611,9 @@ def person_badges(person, places, r):
     return out
 
 
-def door_spots(door, rooms, project, count, spacing):
+def door_spots(door, indoor, project, count, spacing):
     """Screen points along the outside of a door, for away badges."""
-    (ax, ay), (bx, by) = door["from"], door["to"]
-    width = math.hypot(bx - ax, by - ay)
-    ux, uy = (bx - ax) / width, (by - ay) / width
-    nx, ny = -uy, ux
-    indoor = unary_union([Polygon(r["polygon"]) for r in rooms if not r.get("outdoor")])
-    mx, my = (ax + bx) / 2, (ay + by) / 2
-    if indoor.contains(Point(mx + nx * EXTERIOR_WALL, my + ny * EXTERIOR_WALL)):
-        nx, ny = -nx, -ny
+    (mx, my), (ux, uy), (nx, ny) = door_frame(door, indoor)
     out = EXTERIOR_WALL + spacing
     return [
         project(
@@ -615,11 +693,10 @@ def marker_point(spec, place, project):
     return project(*place(spec["at"][:2]), spec["at"][2])
 
 
-def marker_extent(spec, place, project):
-    """Screen box a marker covers: its glow, and the name and state centred
-    under it, at 0.6 em a character like Strip's estimates."""
+def marker_extent(spec, place, project, r):
+    """Screen box a marker of radius `r` covers: its glow, and the name and
+    state centred under it, at 0.6 em a character like Strip's estimates."""
     x, y = marker_point(spec, place, project)
-    r = MARKER_RADIUS
     font = r * MARKER_FONT
     half = max(
         MARKER_GLOW * r,
@@ -634,17 +711,18 @@ def marker_extent(spec, place, project):
     )
 
 
-def marker(spec, place, project):
-    """A light, switch or media player where it stands, named, with its state.
+def marker(spec, place, project, r):
+    """A light, switch, fan, vacuum or media player where it stands, named,
+    with its state, as a disc of radius `r`.
 
     Lights are discs with a lamp shade that glow while on; switches are
-    rounded squares with a toggle, media players discs with a play mark.
+    rounded squares with a toggle, fans discs with three blades, vacuums
+    discs with a robot's ring, media players discs with a play mark.
     """
     x, y = marker_point(spec, place, project)
-    r = MARKER_RADIUS
     eid = f"marker.{spec['entity']}"
     kind = spec["kind"]
-    if kind not in ("light", "switch", "media"):
+    if kind not in ("light", "switch", "fan", "vacuum", "media"):
         raise SystemExit(f"marker {spec['entity']}: unknown kind {kind!r}")
     out = [f'<g id="{eid}" class="fp-marker fp-marker-{kind}">']
     if kind == "light":
@@ -683,6 +761,31 @@ def marker(spec, place, project):
             # One knob per position; floorplan.css shows the one that applies.
             f'<circle class="fp-marker-knob fp-knob-off" cx="{x - 0.24 * r:.1f}" cy="{y:.1f}" r="{0.14 * r:.1f}"/>',
             f'<circle class="fp-marker-knob fp-knob-on" cx="{x + 0.24 * r:.1f}" cy="{y:.1f}" r="{0.14 * r:.1f}"/>',
+        ]
+    elif kind == "fan":
+        blades = [
+            [
+                (x, y),
+                (
+                    x + 0.55 * r * math.cos(math.radians(a - 22)),
+                    y - 0.55 * r * math.sin(math.radians(a - 22)),
+                ),
+                (
+                    x + 0.55 * r * math.cos(math.radians(a + 22)),
+                    y - 0.55 * r * math.sin(math.radians(a + 22)),
+                ),
+            ]
+            for a in (90, 210, 330)
+        ]
+        out += [
+            f'<polygon class="fp-marker-mark" points="{fmt(blade)}"/>'
+            for blade in blades
+        ]
+    elif kind == "vacuum":
+        # A robot seen from above: a ring with its bumper sensor.
+        out += [
+            f'<circle class="fp-marker-glyph" cx="{x:.1f}" cy="{y:.1f}" r="{0.5 * r:.1f}"/>',
+            f'<circle class="fp-marker-mark" cx="{x:.1f}" cy="{y - 0.24 * r:.1f}" r="{0.13 * r:.1f}"/>',
         ]
     else:
         play = [
@@ -786,12 +889,14 @@ def render_iso(
     wall_height,
     front_height,
     linked,
+    solids,
 ):
     """Drawing of the flat, unlabelled: the strips carry the room names.
 
-    Floors of `linked` rooms are marked as tap targets.
+    Floors of `linked` rooms are marked as tap targets. `solids` are the
+    walls (tall, front) as walls() returns them.
     """
-    tall, front = walls(rooms, openings)
+    tall, front = solids
     windows = [o for o in openings if o["type"] == "window"]
 
     out = []
@@ -1000,6 +1105,110 @@ def iso_icon(kind, cx, cy, tile):
                 ]
             ),
         ]
+    if kind == "weather":
+        P = at(5.2, -4, 6)
+        # A cloud standing upright, facing the viewer like the speaker's
+        # cone, with the sun behind its shoulder.
+        puffs = unary_union(
+            [
+                Point(-1.6, 2.4).buffer(1.6),
+                Point(0.6, 3.6).buffer(2.2),
+                Point(2.6, 2.3).buffer(1.5),
+                rect(-1.6, 0.8, 2.6, 2.4),
+            ]
+        )
+        sun = Point(2.8, 5.2).buffer(1.5)
+        return [
+            face([P((x, 0, z)) for x, z in sun.exterior.coords], "fp-icon-detail"),
+            face([P((x, 0, z)) for x, z in puffs.exterior.coords]),
+        ]
+    if kind == "football":
+        # A ball reads the same from any side: a screen circle with a patch.
+        bx, by, r = cx, cy + 2 * k, 30 * k
+        patch = [
+            (
+                bx + 0.42 * r * math.cos(math.radians(90 + 72 * i)),
+                by - 0.42 * r * math.sin(math.radians(90 + 72 * i)),
+            )
+            for i in range(5)
+        ]
+        return [
+            f'<circle class="fp-icon" cx="{bx:.1f}" cy="{by:.1f}" r="{r:.1f}"/>',
+            face(patch, "fp-icon-detail"),
+        ]
+    if kind == "thermometer":
+        P = at(5.0, -4, 12)
+        # An upright stem on a bulb, the mercury showing through.
+        stem = unary_union(
+            [
+                rect(-0.7, 2.0, 0.7, 7.6),
+                Point(0, 7.6).buffer(0.7),
+                Point(0, 1.6).buffer(1.5),
+            ]
+        )
+        mercury = unary_union([rect(-0.3, 1.6, 0.3, 5.2), Point(0, 1.6).buffer(0.9)])
+        return [
+            face([P((x, 0, z)) for x, z in stem.exterior.coords]),
+            face([P((x, 0, z)) for x, z in mercury.exterior.coords], "fp-icon-detail"),
+        ]
+    if kind == "humidity":
+        P = at(5.0, -4, 12)
+        # A drop standing upright, filled while the air is damp.
+        drop = unary_union(
+            [Point(0, 2.6).buffer(2.4), Polygon([(-2.1, 3.7), (0, 7.8), (2.1, 3.7)])]
+        )
+        return [face([P((x, 0, z)) for x, z in drop.exterior.coords])]
+    if kind == "motion":
+        P = at(5.2, -2, 4)
+        # Rings on the floor round a standing figure, as the floorplan's
+        # motion ripple.
+        return [
+            face(ring(P, 0, 4.2, 40), "fp-icon-frame"),
+            face(ring(P, 0, 2.4, 32), "fp-icon-frame"),
+            face(
+                [
+                    P((0.5 * math.cos(t), 0.5 * math.sin(t), 0))
+                    for t in (2 * math.pi * i / 16 for i in range(16))
+                ]
+                + [P((0.5, 0, 3.2)), P((-0.5, 0, 3.2))],
+                "fp-icon",
+            ),
+            f'<circle class="fp-icon" cx="{P((0, 0, 4.4))[0]:.1f}" cy="{P((0, 0, 4.4))[1]:.1f}" r="{1.0 * 5.2 * k:.1f}"/>',
+        ]
+    if kind == "calendar":
+        P = at(5.0, -2, 12)
+        # A desk calendar: an upright page with a header band and two rings.
+        header = [
+            P((-2.6, 0.5, 4.2)),
+            P((2.6, 0.5, 4.2)),
+            P((2.6, 0.5, 5.6)),
+            P((-2.6, 0.5, 5.6)),
+        ]
+        rings = [(P((x, 0, 5.2)), P((x, 0, 6.6))) for x in (-1.3, 1.3)]
+        return [
+            *box(P, -2.6, -0.5, 0, 2.6, 0.5, 5.6),
+            face(header, "fp-icon-detail"),
+            *(
+                f'<line class="fp-icon-frame" x1="{a[0]:.1f}" y1="{a[1]:.1f}" x2="{b[0]:.1f}" y2="{b[1]:.1f}"/>'
+                for a, b in rings
+            ),
+        ]
+    if kind == "warning":
+        P = at(5.0, -4, 12)
+        # An upright warning sign: a triangle outline round a "!".
+        sign = [P((-4.0, 0, 0)), P((4.0, 0, 0)), P((0, 0, 6.9))]
+        bar = [
+            P((-0.45, 0, 2.2)),
+            P((0.45, 0, 2.2)),
+            P((0.3, 0, 5.0)),
+            P((-0.3, 0, 5.0)),
+        ]
+        dx, dy = P((0, 0, 1.2))
+        return [
+            face(sign, "fp-icon-frame"),
+            face(bar),
+            f'<circle class="fp-icon" cx="{dx:.1f}" cy="{dy:.1f}" r="{0.5 * 5.0 * k:.1f}"/>',
+        ]
     raise SystemExit(f"unknown icon: {kind}")
 
 
@@ -1025,9 +1234,15 @@ def anchor(room, furniture, project):
 
 
 class Strip:
-    """A room's tiles in a grid under its name, joined to the room by a leader."""
+    """A room's tiles in a grid under its name, joined to the room by a leader.
 
-    def __init__(self, room, icons, climate, anchor, layout):
+    `columns` overrides the layout's. Tiles `wide` times their height carry
+    their icon at the left and two lines of text beside it, a value and a
+    detail, instead of a state under the icon. A strip whose name is None
+    has no title band.
+    """
+
+    def __init__(self, room, icons, climate, anchor, layout, columns=None, wide=1.0):
         self.id, self.name, self.icons, self.anchor = (
             room["id"],
             room["name"],
@@ -1036,7 +1251,8 @@ class Strip:
         )
         self.layout = layout
         self.climate = climate
-        self.columns = min(len(icons), layout["columns"] or len(icons))
+        self.wide = wide
+        self.columns = min(len(icons), columns or layout["columns"] or len(icons))
         self.rows = -(-len(icons) // self.columns)
         self.x = self.y = 0.0
         self.leader = []
@@ -1046,15 +1262,16 @@ class Strip:
         """Set the dimensions for a tile edge of `tile` user units."""
         self.tile = tile
         self.gap = self.layout["gap"] * tile
-        self.title = self.layout["title"] * tile
+        self.title = self.layout["title"] * tile if self.name is not None else 0
         # Readings go on their own line under the name when the layout has
         # one, otherwise after the name.
         line = self.layout["climate_line"] if self.climate else 0
         self.climate_h = line * tile
-        self.tiles_w = self.columns * tile + (self.columns - 1) * self.gap
+        self.tile_w = tile * self.wide
+        self.tiles_w = self.columns * self.tile_w + (self.columns - 1) * self.gap
         # No font metrics at build time: 0.6 em per character is a generous
         # average for the UI font's bold weight.
-        name_w = len(self.name) * 0.6 * self.title * TITLE_FONT
+        name_w = len(self.name or "") * 0.6 * self.title * TITLE_FONT
         readings_w = len(CLIMATE_SAMPLE) * 0.6 * self.climate_font
         if self.climate and not line:
             name_w += readings_w
@@ -1077,13 +1294,13 @@ class Strip:
             f'<tspan id="{self.id}.humidity" class="fp-reading">–</tspan>'
         )
 
-    def svg(self):
+    def title_svg(self):
+        if self.name is None:
+            return []
         name_size = self.title * TITLE_FONT
         inline = self.climate and not self.climate_h
         out = [
-            f'<g id="{self.id}.strip" class="fp-strip">',
             f'<g id="{self.id}.title" class="fp-strip-title">',
-            f'<rect class="fp-hit" x="{self.x:.1f}" y="{self.y:.1f}" width="{self.w:.1f}" height="{self.title + self.climate_h:.1f}"/>',
             (
                 f'<text x="{self.x:.1f}" y="{self.y + name_size:.1f}"'
                 f' style="font-size:{name_size:.1f}px">{escape(self.name)}'
@@ -1101,26 +1318,58 @@ class Strip:
                 f'<text class="fp-readings" x="{self.x:.1f}" y="{self.y + self.title + self.climate_h * 0.62:.1f}"'
                 f' style="font-size:{self.climate_font:.1f}px">{self.readings()}</text>'
             )
-        out.append("</g>")
+        out += [
+            # The title's rule binds to this rect alone, on top, as a tile's
+            # does (see svg).
+            (
+                f'<rect id="{self.id}.title.hit" class="fp-hit" x="{self.x:.1f}" y="{self.y:.1f}"'
+                f' width="{self.w:.1f}" height="{self.title + self.climate_h:.1f}"/>'
+            ),
+            "</g>",
+        ]
+        return out
+
+    def svg(self):
+        out = [f'<g id="{self.id}.strip" class="fp-strip">', *self.title_svg()]
         top = self.y + self.title + self.climate_h
+        font = self.tile * self.layout["text"]
         for k, icon in enumerate(self.icons):
-            tx = self.x + (k % self.columns) * (self.tile + self.gap)
+            tx = self.x + (k % self.columns) * (self.tile_w + self.gap)
             ty = top + (k // self.columns) * (self.tile + self.gap)
-            model = "".join(
-                iso_icon(icon, tx + self.tile / 2, ty + self.tile * 0.42, self.tile)
-            )
+            eid = f"{self.id}.tile{k}"
+            if self.wide > 1:
+                model = iso_icon(
+                    icon, tx + self.tile / 2, ty + self.tile / 2, self.tile * 0.9
+                )
+                lines = [
+                    (
+                        f'<text id="{eid}.text" class="fp-tile-text fp-tile-value" x="{tx + self.tile:.1f}" y="{ty + self.tile * 0.45:.1f}"'
+                        f' style="font-size:{font * 1.1:.1f}px">–</text>'
+                    ),
+                    (
+                        f'<text id="{eid}.detail" class="fp-tile-text fp-tile-detail" x="{tx + self.tile:.1f}" y="{ty + self.tile * 0.75:.1f}"'
+                        f' style="font-size:{font * 0.95:.1f}px">–</text>'
+                    ),
+                ]
+            else:
+                model = iso_icon(
+                    icon, tx + self.tile / 2, ty + self.tile * 0.42, self.tile
+                )
+                lines = [
+                    (
+                        f'<text id="{eid}.text" class="fp-tile-text" x="{tx + self.tile / 2:.1f}" y="{ty + self.tile * 0.84:.1f}"'
+                        f' style="font-size:{font:.1f}px">–</text>'
+                    )
+                ]
             out += [
-                f'<g id="{self.id}.tile{k}" class="fp-tile">',
-                f'<rect class="fp-tile-bg" x="{tx:.1f}" y="{ty:.1f}" width="{self.tile}" height="{self.tile}" rx="{self.tile * 0.16:.1f}"/>',
-                f'<g class="fp-icon-model" stroke-width="{self.tile * ICON_LINE:.2f}">{model}</g>',
-                (
-                    f'<text id="{self.id}.tile{k}.text" class="fp-tile-text" x="{tx + self.tile / 2:.1f}" y="{ty + self.tile * 0.84:.1f}"'
-                    f' style="font-size:{self.tile * self.layout["text"]:.1f}px">–</text>'
-                ),
+                f'<g id="{eid}" class="fp-tile">',
+                f'<rect class="fp-tile-bg" x="{tx:.1f}" y="{ty:.1f}" width="{self.tile_w:.1f}" height="{self.tile}" rx="{self.tile * 0.16:.1f}"/>',
+                f'<g class="fp-icon-model" stroke-width="{self.tile * ICON_LINE:.2f}">{"".join(model)}</g>',
+                *lines,
                 # ha-floorplan listens on a rule's element and every element
                 # inside it, and runs a hold once per element under the
                 # finger. The tile's rule binds to this rect alone, on top.
-                f'<rect id="{self.id}.tile{k}.hit" class="fp-hit" x="{tx:.1f}" y="{ty:.1f}" width="{self.tile}" height="{self.tile}"/>',
+                f'<rect id="{eid}.hit" class="fp-hit" x="{tx:.1f}" y="{ty:.1f}" width="{self.tile_w:.1f}" height="{self.tile}"/>',
                 "</g>",
             ]
         out.append("</g>")
@@ -1133,6 +1382,44 @@ class Strip:
             f'<polyline id="{self.id}.leader" class="fp-leader" points="{fmt(self.leader + [self.anchor])}"/>',
             f'<circle id="{self.id}.anchor" class="fp-anchor" cx="{ax:.1f}" cy="{ay:.1f}" r="{r:.1f}"/>',
         ]
+
+
+def room_strips(rooms, tiles, anchors, layout_name, drawing):
+    """Each room's strip of tiles, laid out round `drawing` for the layout."""
+    layout = LAYOUTS[layout_name]
+    strips = [
+        Strip(
+            r,
+            [t["icon"] for t in tiles[r["id"]]["tiles"]],
+            "climate" in tiles[r["id"]],
+            anchors[r["id"]],
+            layout,
+        )
+        for r in rooms
+        if r["id"] in tiles
+    ]
+    if strips:
+        LAYOUT_FUNCTIONS[layout_name](strips, drawing, layout)
+    return strips
+
+
+def info_strip(strip_id, icons, span, top, tile, columns, layout):
+    """A strip of wide tiles that belongs to no room, so it has no title or
+    leader: its tiles fill `span` (left, right) in `columns`, from `top`."""
+    left, right = span
+    gap = layout["gap"] * tile
+    strip = Strip(
+        {"id": strip_id, "name": None},
+        icons,
+        False,
+        None,
+        layout,
+        columns=columns,
+        wide=((right - left) - gap * (columns - 1)) / columns / tile,
+    )
+    strip.size(tile)
+    strip.x, strip.y = left, top
+    return strip
 
 
 def stack(desired, sizes, lo, hi, spacing):
@@ -1259,159 +1546,252 @@ def render_plan(rooms, openings, furniture, scale):
     return out
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("geometry")
-    ap.add_argument("out")
-    ap.add_argument("--mode", choices=["iso", "plan"], default="iso")
-    ap.add_argument("--wall-height", type=float, default=130.0)
-    ap.add_argument("--front-height", type=float, default=25.0)
-    ap.add_argument("--scale", type=float, default=1.0)
-    ap.add_argument("--tiles")
-    ap.add_argument("--people")
-    ap.add_argument(
-        "--layout", choices=[*sorted(LAYOUTS), "scene"], default="landscape"
+@dataclass
+class Focus:
+    """A room header's crop: its rooms' screen area, the crop (a viewBox),
+    the marker radius, and the home view's layout it is sized against with
+    how much narrower than that drawing the crop is (`zoom`)."""
+
+    spec: dict
+    area: object
+    view: tuple
+    marker_r: float
+    zoom: float
+    home_layout: str
+    home_strips: list
+
+
+def plan_focus(
+    spec, aspect, rooms, place, project, wall_height, tiles, anchors, drawing
+):
+    """Crop a scene to the rooms of FOCUS.json `spec`, at `aspect`."""
+    if not spec["rooms"]:
+        raise SystemExit("focus on no rooms: list at least one")
+    missing = set(spec["rooms"]) - {r["id"] for r in rooms}
+    if missing:
+        raise SystemExit(f"focus on unknown rooms: {', '.join(sorted(missing))}")
+    area = envelope(
+        [r for r in rooms if r["id"] in spec["rooms"]], project, wall_height
     )
-    crops = ap.add_mutually_exclusive_group()
-    crops.add_argument("--focus")
-    crops.add_argument("--thumb", metavar="ROOM")
-    ap.add_argument("--aspect", type=float, default=1.0)
-    ap.add_argument("--style")
-    args = ap.parse_args()
-    if (args.focus or args.thumb) and (args.mode != "iso" or args.layout != "scene"):
-        raise SystemExit("--focus and --thumb crop a scene: use --layout scene")
-    if args.aspect <= 0:
-        raise SystemExit("--aspect must be positive")
+    # Markers are sized from the crop of the rooms alone; the crop is then
+    # framed to show every marker and its labels whole, even one standing
+    # above the walls.
+    share = MARKER_PHONE if aspect < 2 else MARKER_WIDE
+    marker_r = share * crop(area, aspect)[2]
+    framed = unary_union(
+        [area] + [marker_extent(m, place, project, marker_r) for m in spec["markers"]]
+    )
+    view = crop(framed, aspect)
+    # How much narrower the crop is than the home view's drawing for the
+    # same screens, strips and all: lines, pins and the info strip are
+    # scaled by it to keep the home view's weight.
+    home_layout = "portrait" if aspect < 2 else "landscape"
+    home_strips = room_strips(rooms, tiles, anchors, home_layout, drawing)
+    home_xs = [drawing[0], drawing[2]] + [
+        x for s in home_strips for x in (s.x, s.x + s.w)
+    ]
+    zoom = view[2] / (max(home_xs) - min(home_xs) + 2 * MARGIN)
+    return Focus(spec, area, view, marker_r, zoom, home_layout, home_strips)
 
-    rooms, openings, furniture, devices, seats, place = load(args.geometry)
-    view = None
-    pts = [p for r in rooms for p in r["polygon"]]
-    if args.mode == "plan":
-        body = render_plan(rooms, openings, furniture, args.scale)
-        span = [(x * args.scale, y * args.scale) for x, y in pts]
-        pad = (EXTERIOR_WALL + 10) * args.scale
-        span += [(x - pad, y - pad) for x, y in span] + [
-            (x + pad, y + pad) for x, y in span
-        ]
-    else:
-        project = project_with(args.scale)
-        # Walls stand outside the room outlines, so frame their outline too.
-        tall, front = walls(rooms, openings)
-        outline = pts + [
-            p
-            for poly in polygons(unary_union([tall, front, railings(rooms)]))
-            for p in poly.exterior.coords
-        ]
-        span = [project(x, y, z) for x, y in outline for z in (0.0, args.wall_height)]
 
-        tiles = json.loads(Path(args.tiles).read_text()) if args.tiles else {}
-        unknown = set(tiles) - {r["id"] for r in rooms}
-        if unknown:
-            raise SystemExit(f"tiles for unknown rooms: {', '.join(sorted(unknown))}")
-        empty = sorted(room for room, spec in tiles.items() if not spec["tiles"])
-        if empty:
-            raise SystemExit(f"rooms with an empty tile list: {', '.join(empty)}")
-        anchors = {
-            r["id"]: anchor(r, furniture, project) for r in rooms if r["id"] in tiles
-        }
-        xs, ys = [p[0] for p in span], [p[1] for p in span]
-        drawing = (min(xs), min(ys), max(xs), max(ys))
-        layout = LAYOUTS.get(args.layout)
-        strips = (
-            [
-                Strip(
-                    r,
-                    [t["icon"] for t in tiles[r["id"]]["tiles"]],
-                    "climate" in tiles[r["id"]],
-                    anchors[r["id"]],
-                    layout,
-                )
-                for r in rooms
-                if r["id"] in tiles
-            ]
-            if layout
-            else []
+def focus_overlay(focus, rooms, place, project):
+    """A room header's fade, markers and info strip, and its final viewBox:
+    the crop, grown below for the info strip."""
+    spec, view = focus.spec, focus.view
+    # The room's own readings go under the crop as wide tiles, on the page's
+    # background: on a phone one to a row, otherwise one row. They match the
+    # home strip on the same screen: its tile size and layout, scaled by the
+    # zoom.
+    info = None
+    if spec.get("tiles"):
+        if any(r["id"] == spec["id"] for r in rooms):
+            raise SystemExit(f"the info strip's id {spec['id']!r} is a room id")
+        if not focus.home_strips:
+            raise SystemExit(
+                "an info strip is sized from the room strips: pass --tiles"
+            )
+        x, y, w, h = view
+        columns = 1 if focus.home_layout == "portrait" else len(spec["tiles"])
+        layout = LAYOUTS[focus.home_layout]
+        tile = focus.home_strips[0].tile * focus.zoom
+        pad = layout["gap"] * tile
+        info = info_strip(
+            spec["id"],
+            [t["icon"] for t in spec["tiles"]],
+            (x + pad, x + w - pad),
+            y + h,
+            tile,
+            columns,
+            layout,
         )
-        if strips:
-            LAYOUT_FUNCTIONS[args.layout](strips, drawing, layout)
-        named_doors = [o for o in openings if o["type"] == "door" and o.get("name")]
+        view = (x, y, w, h + info.h + pad)
+    # Faded round the rooms alone, not the markers' frame.
+    out = [fade(focus.area, view)]
+    for m in spec["markers"]:
+        out += marker(m, place, project, focus.marker_r)
+    if info:
+        x, y, w, h = view
+        out.append(
+            f'<rect class="fp-info-bg" x="{x:.1f}" y="{info.y:.1f}"'
+            f' width="{w:.1f}" height="{y + h - info.y:.1f}"/>'
+        )
+        out += info.svg()
+    return out, view
 
-        body = render_iso(
+
+def home_strip(home, rooms, strips, drawing, layout_name):
+    """The home's own strip (HOME.json `home`). It sits below everything else,
+    with tiles as tall as the room strips'. Its tiles fill the width the
+    strips and drawing already span, so it never widens the image: on a
+    phone, one tile to a row; otherwise all in one row."""
+    if any(r["id"] == HOME_ID for r in rooms):
+        raise SystemExit(f"the home strip's id {HOME_ID!r} is a room id")
+    if not home["tiles"]:
+        raise SystemExit("the home strip has an empty tile list")
+    layout = LAYOUTS[layout_name]
+    left = min([drawing[0]] + [s.x for s in strips])
+    right = max([drawing[2]] + [s.x + s.w for s in strips])
+    tile = strips[0].tile if strips else LAYOUTS["landscape"]["tile"] * (right - left)
+    return info_strip(
+        HOME_ID,
+        [t["icon"] for t in home["tiles"]],
+        (left, right),
+        max([drawing[3]] + [s.y + s.h for s in strips]) + layout["spacing"] * tile,
+        tile,
+        1 if layout_name == "portrait" else len(home["tiles"]),
+        layout,
+    )
+
+
+def bounds(span):
+    """viewBox (x, y, w, h) round screen points, with a margin."""
+    xs, ys = [p[0] for p in span], [p[1] for p in span]
+    return (
+        min(xs) - MARGIN,
+        min(ys) - MARGIN,
+        max(xs) - min(xs) + 2 * MARGIN,
+        max(ys) - min(ys) + 2 * MARGIN,
+    )
+
+
+def iso_drawing(args, rooms, openings, furniture, devices, seats, place):
+    """The isometric drawing's body, viewBox and zoom (1 but in a focus)."""
+    project = project_with(args.scale)
+    pts = [p for r in rooms for p in r["polygon"]]
+    # Walls stand outside the room outlines, so frame their outline too.
+    tall, front = walls(rooms, openings)
+    outline = pts + [
+        p
+        for poly in polygons(unary_union([tall, front, railings(rooms)]))
+        for p in poly.exterior.coords
+    ]
+    span = [project(x, y, z) for x, y in outline for z in (0.0, args.wall_height)]
+
+    tiles = json.loads(Path(args.tiles).read_text()) if args.tiles else {}
+    unknown = set(tiles) - {r["id"] for r in rooms}
+    if unknown:
+        raise SystemExit(f"tiles for unknown rooms: {', '.join(sorted(unknown))}")
+    empty = sorted(room for room, spec in tiles.items() if not spec["tiles"])
+    if empty:
+        raise SystemExit(f"rooms with an empty tile list: {', '.join(empty)}")
+    anchors = {
+        r["id"]: anchor(r, furniture, project) for r in rooms if r["id"] in tiles
+    }
+    xs, ys = [p[0] for p in span], [p[1] for p in span]
+    drawing = (min(xs), min(ys), max(xs), max(ys))
+
+    focus = (
+        plan_focus(
+            json.loads(Path(args.focus).read_text()),
+            args.aspect,
             rooms,
-            openings,
-            furniture,
-            devices,
+            place,
             project,
             args.wall_height,
-            args.front_height,
-            set(tiles),
+            tiles,
+            anchors,
+            drawing,
         )
-        for room_id, centre in anchors.items():
-            if "motion" in tiles[room_id]:
-                body.append(ripple(room_id, centre, RIPPLE_RADIUS))
-            if "timer" in tiles[room_id]:
-                body.append(countdown(room_id, centre))
-        for s in strips:
-            body += s.leader_svg()
-        # Pins and badges are sized like tiles so they read at the same scale;
-        # a scene sizes them as its landscape drawing would.
-        pin_size = (
-            strips[0].tile
-            if strips
-            else LAYOUTS["landscape"]["tile"] * (drawing[2] - drawing[0])
+        if args.focus
+        else None
+    )
+    zoom = focus.zoom if focus else 1.0
+    strips = (
+        room_strips(rooms, tiles, anchors, args.layout, drawing)
+        if args.layout in LAYOUTS
+        else []
+    )
+    home = (
+        home_strip(
+            json.loads(Path(args.home).read_text()), rooms, strips, drawing, args.layout
         )
-        for door in named_doors:
-            body += door_pin(door, rooms, project, pin_size)
-        people = json.loads(Path(args.people).read_text()) if args.people else []
-        front = next((d for d in named_doors if d["name"] == "front"), None)
-        if people and front:
-            away = door_spots(front, rooms, project, len(people), AWAY_SPACING)
-            for i, person in enumerate(people):
-                places = {name: project(*spots[i]) for name, spots in seats.items()}
-                places["door"] = away[i]
-                body += person_badges(person, places, pin_size * 0.2)
-        for s in strips:
-            body += s.svg()
-            span += [(s.x, s.y), (s.x + s.w, s.y + s.h)]
+        if args.home
+        else None
+    )
+    named_doors = [o for o in openings if o["type"] == "door" and o.get("name")]
 
-        if args.focus or args.thumb:
-            spec = (
-                json.loads(Path(args.focus).read_text())
-                if args.focus
-                else {"rooms": [args.thumb], "markers": []}
-            )
-            if not spec["rooms"]:
-                raise SystemExit("focus on no rooms: list at least one")
-            missing = set(spec["rooms"]) - {r["id"] for r in rooms}
-            if missing:
-                raise SystemExit(
-                    f"focus on unknown rooms: {', '.join(sorted(missing))}"
-                )
-            area = envelope(
-                [r for r in rooms if r["id"] in spec["rooms"]],
-                project,
-                args.wall_height,
-            )
-            # Framed to show every marker and its labels whole, even one
-            # standing above the walls; faded round the rooms alone.
-            framed = unary_union(
-                [area] + [marker_extent(m, place, project) for m in spec["markers"]]
-            )
-            view = crop(framed, args.aspect)
-            body.append(fade(area, view))
-            for m in spec["markers"]:
-                body += marker(m, place, project)
-    if view:
-        x0, y0, w, h = view
-    else:
-        xs, ys = [p[0] for p in span], [p[1] for p in span]
-        margin = 40
-        x0, y0 = min(xs) - margin, min(ys) - margin
-        w, h = max(xs) - min(xs) + 2 * margin, max(ys) - min(ys) + 2 * margin
-    style = [f"<style>{Path(args.style).read_text()}</style>"] if args.style else []
+    body = render_iso(
+        rooms,
+        openings,
+        furniture,
+        devices,
+        project,
+        args.wall_height,
+        args.front_height,
+        set(tiles),
+        (tall, front),
+    )
+    # Motion rings and lights-off countdowns are the home view's; a room
+    # header shows its last motion as a tile instead.
+    for room_id, centre in anchors.items() if not focus else []:
+        if "motion" in tiles[room_id]:
+            body.append(ripple(room_id, centre, RIPPLE_RADIUS))
+        if "timer" in tiles[room_id]:
+            body.append(countdown(room_id, centre))
+    for s in strips:
+        body += s.leader_svg()
+    # Pins and badges are sized like tiles so they read at the same scale; a
+    # scene sizes them as its landscape drawing would, scaled by zoom.
+    pin_size = (
+        strips[0].tile
+        if strips
+        else LAYOUTS["landscape"]["tile"] * (drawing[2] - drawing[0]) * zoom
+    )
+    indoor = indoor_area(rooms)
+    for door in named_doors:
+        body += door_pin(door, indoor, project, pin_size)
+    watched = json.loads(Path(args.offline).read_text()) if args.offline else []
+    spots = offline_spots(watched, rooms, furniture, place, project, pin_size * 0.5)
+    for entity, point in spots.items():
+        body += offline_pin(entity, point, pin_size)
+    people = json.loads(Path(args.people).read_text()) if args.people else []
+    front_door = next((d for d in named_doors if d["name"] == "front"), None)
+    if people and front_door:
+        away = door_spots(front_door, indoor, project, len(people), AWAY_SPACING)
+        for i, person in enumerate(people):
+            places = {name: project(*spots[i]) for name, spots in seats.items()}
+            places["door"] = away[i]
+            body += person_badges(person, places, pin_size * 0.2)
+    for s in strips + ([home] if home else []):
+        body += s.svg()
+        span += [(s.x, s.y), (s.x + s.w, s.y + s.h)]
+
+    if focus:
+        overlay, view = focus_overlay(focus, rooms, place, project)
+        body += overlay
+        return body, view, zoom
+    return body, bounds(span), zoom
+
+
+def svg_document(view, zoom, body, style):
+    """The SVG file: viewBox `view`, `--fp-zoom` when not 1, an embedded
+    stylesheet when given, and `body` inside the scene group."""
+    x0, y0, w, h = view
     svg = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" class="fp-root" viewBox="{x0:.1f} {y0:.1f} {w:.1f} {h:.1f}">',
-        *style,
+        f'<svg xmlns="http://www.w3.org/2000/svg" class="fp-root" viewBox="{x0:.1f} {y0:.1f} {w:.1f} {h:.1f}"'
+        + (f' style="--fp-zoom: {zoom:.3f}"' if zoom != 1.0 else "")
+        + ">",
+        *([f"<style>{style}</style>"] if style else []),
         # Stop colours come from floorplan.css, so the glow follows the theme.
         "<defs>"
         + "".join(
@@ -1429,15 +1809,68 @@ def main():
         + f'<feGaussianBlur stdDeviation="{WINDOW_GLOW_BLUR}"/></filter>'
         + "</defs>",
         f'<rect class="fp-bg" x="{x0:.1f}" y="{y0:.1f}" width="{w:.1f}" height="{h:.1f}"/>',
-        # One element over the whole drawing carries scene-wide state, such
-        # as whether it is daylight.
+        # One element over the whole drawing carries scene-wide state, such as
+        # whether it is daylight.
         '<g id="fp-scene">',
         *body,
         "</g>",
         "</svg>",
     ]
+    return "\n".join(svg) + "\n"
+
+
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("geometry")
+    ap.add_argument("out")
+    ap.add_argument("--mode", choices=["iso", "plan"], default="iso")
+    ap.add_argument("--wall-height", type=float, default=130.0)
+    ap.add_argument("--front-height", type=float, default=25.0)
+    ap.add_argument("--scale", type=float, default=1.0)
+    ap.add_argument("--tiles")
+    ap.add_argument("--home")
+    ap.add_argument("--people")
+    ap.add_argument("--offline")
+    ap.add_argument(
+        "--layout", choices=[*sorted(LAYOUTS), "scene"], default="landscape"
+    )
+    ap.add_argument("--focus")
+    ap.add_argument("--aspect", type=float, default=1.0)
+    ap.add_argument("--style")
+    args = ap.parse_args(argv)
+    if args.focus and (args.mode != "iso" or args.layout != "scene"):
+        raise SystemExit("--focus crops a scene: use --layout scene")
+    if args.aspect <= 0:
+        raise SystemExit("--aspect must be positive")
+    if args.home and (args.mode != "iso" or args.layout not in LAYOUTS):
+        raise SystemExit("--home adds a strip: use --layout landscape or portrait")
+    if args.offline and (args.mode != "iso" or args.layout not in LAYOUTS):
+        raise SystemExit(
+            "--offline pins the home view: use --layout landscape or portrait"
+        )
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    rooms, openings, furniture, devices, seats, place = load(args.geometry)
+    if args.mode == "plan":
+        body = render_plan(rooms, openings, furniture, args.scale)
+        span = [
+            (x * args.scale, y * args.scale) for r in rooms for x, y in r["polygon"]
+        ]
+        pad = (EXTERIOR_WALL + 10) * args.scale
+        span += [(x - pad, y - pad) for x, y in span] + [
+            (x + pad, y + pad) for x, y in span
+        ]
+        view, zoom = bounds(span), 1.0
+    else:
+        body, view, zoom = iso_drawing(
+            args, rooms, openings, furniture, devices, seats, place
+        )
+    style = Path(args.style).read_text() if args.style else None
     with open(args.out, "w") as f:
-        f.write("\n".join(svg) + "\n")
+        f.write(svg_document(view, zoom, body, style))
 
 
 if __name__ == "__main__":

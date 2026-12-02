@@ -38,13 +38,6 @@
       luasnip
       friendly-snippets
 
-      # AI completion source — must load before blink.cmp so the provider is ready
-      {
-        plugin = minuet-ai-nvim;
-        type = "lua";
-        config = builtins.readFile ./plugins/minuet.lua;
-      }
-
       # Completion — blink.cmp replaces the entire nvim-cmp ecosystem
       {
         plugin = blink-cmp;

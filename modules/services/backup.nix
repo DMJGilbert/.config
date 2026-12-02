@@ -62,15 +62,20 @@ in
           "/var/lib/radarr"
           "/var/lib/private/prowlarr"
           "/var/lib/jellyfin"
-          "/var/lib/jellyseerr"
           "/var/lib/qBittorrent"
           "/var/lib/pinchflat"
           "/var/lib/dispatcharr"
           "/var/lib/iplayarr"
+          "/var/lib/pocket-id"
+          # Zigbee network key and device pairings; losing them means
+          # re-pairing every Zigbee device.
+          "/var/lib/zigbee2mqtt"
+          "/var/lib/mosquitto"
           # DynamicUser=true services keep state in /var/lib/private/<name>;
           # /var/lib/<name> is only a symlink and would archive nothing.
           "/var/lib/private/technitium-dns-server"
           "/var/lib/private/uptime-kuma"
+          "/var/lib/private/seerr"
           "/var/lib/private/matter-server"
           "/var/lib/private/matterjs-server"
           "/var/lib/tailscale"

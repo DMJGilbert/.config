@@ -9,23 +9,70 @@
   theme = pkgs.hass-catppuccin;
 
   # Import extracted modules
-  automations = import ./automations.nix {inherit lib;};
+  automations = import ./automations.nix {
+    inherit lib;
+    inherit (floorplan) widgetEntities;
+  };
   customComponents = import ./custom-components.nix {inherit pkgs;};
+
+  # Jinja that picks, among `entities`, the one whose `start` (an aware
+  # datetime expression in `e`, or none to skip it) comes first, and renders
+  # the `output` template from that one's `start` and `detail`, or "none"
+  # when none qualifies.
+  nextOf = entities: start: detail: output: ''
+    {% set ns = namespace(start=none, detail=none) %}
+    {% for e in ${builtins.toJSON entities} %}
+      {% set s = ${start} %}
+      {% if s is not none and (ns.start is none or s < ns.start) %}
+        {% set ns.start = s %}
+        {% set ns.detail = ${detail} %}
+      {% endif %}
+    {% endfor %}
+    {% set start, detail = ns.start, ns.detail %}
+    {% if start is none %}none{% else %}${output}{% endif %}
+  '';
+  # When, as a floorplan tile shows it. It reads now(), so Home Assistant
+  # renders it again every minute and the tile keeps up: today, tomorrow,
+  # the weekday within the week, else the date; with the time, unless
+  # `allDay`.
+  whenLabel = live: allDay: ''
+    {% set n = now() %}
+    {%- set time = ''' if ${allDay} else ' ' ~ start.strftime('%H:%M') %}
+    {%- if ${live} %}Live
+    {%- elif start <= n %}Now
+    {%- elif start.date() == n.date() %}Today{{ time }}
+    {%- elif start.date() == (n + timedelta(days=1)).date() %}Tomorrow{{ time }}
+    {%- elif (start - n).days < 6 %}{{ start.strftime('%a') }}{{ time }}
+    {%- else %}{{ start.day }} {{ start.strftime('%b') }}{{ time }}{% endif %}'';
+  calendars = ["calendar.family" "calendar.events" "calendar.calendar" "calendar.home"];
+  # Calendars give start_time as local "YYYY-MM-DD HH:MM:SS". An all-day
+  # event under way would read "Now" all day and hide what comes next, so
+  # those are skipped once started.
+  calendarStart = let
+    at = "strptime(state_attr(e, 'start_time'), '%Y-%m-%d %H:%M:%S').replace(tzinfo=now().tzinfo)";
+  in "${at} if state_attr(e, 'message') and state_attr(e, 'start_time') and not (state_attr(e, 'all_day') and ${at} <= now()) else none";
+  # Every Liverpool fixture, from a Remote Calendar (configured in the UI) of
+  # https://matchcalendar.football/team/liverpool/liverpool-no-scores.ics;
+  # each event is titled "Liverpool v Brighton" and spans the match.
+  liverpoolCalendar = "calendar.liverpool";
 
   # Dashboard file paths - these are relative to the module directory
   moduleDir = ./.;
-  dashboardYaml = pkgs.writeText "home.yaml" (builtins.readFile "${moduleDir}/dashboard.yaml");
+  # dashboard.yaml holds the button-card templates; its views list is the
+  # home view and one view per room in rooms.nix, each included by the file
+  # name viewsDir gives it.
+  dashboardYaml = pkgs.writeText "home.yaml" (
+    builtins.readFile "${moduleDir}/dashboard.yaml"
+    + "\nviews:\n"
+    + lib.concatMapStrings (file: "  - !include /var/lib/hass/views/${file}.yaml\n")
+    (["home"] ++ map (room: "room-${room.path}") rooms)
+  );
 
   roomView = import ./dashboard/room-view.nix {inherit lib;};
-  rooms = import ./dashboard/rooms.nix {inherit (roomView) cards;};
-  floorplan = import ./dashboard/floorplan {
-    inherit lib pkgs;
-    viewPaths = map (room: room.path) rooms;
-  };
+  rooms = import ./dashboard/rooms.nix;
+  floorplan = import ./dashboard/floorplan {inherit lib pkgs rooms;};
   # Room views are generated from rooms.nix; the home view is hand-written
-  # and includes the generated floorplan card, and each room card includes
-  # its thumbnail's URL, which carries the store hash. dashboard.yaml
-  # includes each view by its file name.
+  # and includes the generated floorplan card and its pop-ups.
   viewsDir = pkgs.linkFarm "hass-dashboard-views" (
     [
       {
@@ -36,12 +83,11 @@
         name = "floorplan-card.yaml";
         path = (pkgs.formats.yaml {}).generate "floorplan-card.yaml" floorplan.homeCard;
       }
+      {
+        name = "floorplan-popups.yaml";
+        path = (pkgs.formats.yaml {}).generate "floorplan-popups.yaml" floorplan.popups;
+      }
     ]
-    ++ lib.mapAttrsToList (id: url: {
-      name = "thumb-${id}.yaml";
-      path = (pkgs.formats.yaml {}).generate "thumb-${id}.yaml" url;
-    })
-    floorplan.thumbnails
     ++ map (view: {
       name = "${view.path}.yaml";
       path = (pkgs.formats.yaml {}).generate "${view.path}.yaml" view;
@@ -49,36 +95,23 @@
   );
   icons = import ./dashboard/icons {inherit pkgs;};
   templatesDir = "${moduleDir}/templates";
-  popupsDir = "${moduleDir}/popups";
 
   # Single source of truth for Lovelace custom modules: each entry pairs a
   # package with its JS entrypoint filename. Order matters — it's the load
-  # order delivered to the frontend (e.g. card-mod is loaded before cards
-  # that style with it).
+  # order delivered to the frontend. `card_mod:` styling comes from the UIX
+  # custom component, which registers its own frontend module.
   lovelaceModules = with pkgs.home-assistant-custom-lovelace-modules; [
     {
       pkg = bubble-card;
       js = "bubble-card.js";
     }
     {
-      pkg = pkgs.lovelace-state-switch;
-      js = "state-switch.js";
-    }
-    {
       pkg = auto-entities;
       js = "auto-entities.js";
     }
     {
-      pkg = mushroom;
-      js = "mushroom.js";
-    }
-    {
       pkg = button-card;
       js = "button-card.js";
-    }
-    {
-      pkg = card-mod;
-      js = "card-mod.js";
     }
     {
       pkg = pkgs.lovelace-layout-card;
@@ -125,7 +158,6 @@ in
         "L+ /var/lib/hass/www/fp-icons - - - - ${icons}"
         "L+ /var/lib/hass/views - - - - ${viewsDir}"
         "L+ /var/lib/hass/templates - - - - ${templatesDir}"
-        "L+ /var/lib/hass/popups - - - - ${popupsDir}"
       ];
 
       # A YAML dashboard is re-read only when its file's mtime is newer than
@@ -191,6 +223,8 @@ in
             "google_translate"
             "calendar"
             "caldav"
+            "local_calendar"
+            "remote_calendar"
             "radio_browser"
             "light"
             "blueprint"
@@ -249,6 +283,19 @@ in
             http = {
               use_x_forwarded_for = true;
               trusted_proxies = ["127.0.0.1" "::1"];
+            };
+            # Sign-in through Pocket ID, alongside the password login. The
+            # mobile app signs in at /auth/oidc/device.
+            auth_oidc = {
+              client_id = "!secret auth_oidc_client_id";
+              discovery_url = "https://auth.gilberts.one/.well-known/openid-configuration";
+              display_name = "Pocket ID";
+              # Pocket ID's group name. Applied only when the sign-in creates
+              # a new HA user; linked users keep their existing role.
+              roles.admin = "admin";
+              # Links a sign-in to the HA user with the same username, so
+              # Pocket ID usernames must only be given to that HA user's owner.
+              features.automatic_user_linking = true;
             };
             mobile_app = {};
             # Automations notify this group rather than a device, so recipients
@@ -366,6 +413,33 @@ in
                   state_class = "measurement";
                 };
               }
+              # The floorplan's home strip shows when the next of these is;
+              # each tile reads one entity, so the earliest is picked here.
+              # The state is the start, ISO with its offset; `label` is the
+              # tile's short form of it.
+              {
+                sensor = {
+                  name = "Next Event";
+                  unique_id = "next_event";
+                  state = nextOf calendars calendarStart "none" "{{ start.isoformat() }}";
+                  attributes = {
+                    message = nextOf calendars calendarStart "state_attr(e, 'message')" "{{ detail }}";
+                    label = nextOf calendars calendarStart "state_attr(e, 'all_day')" (whenLabel "false" "detail");
+                  };
+                };
+              }
+              {
+                sensor = {
+                  name = "Next Liverpool Match";
+                  unique_id = "next_liverpool_match";
+                  state = nextOf [liverpoolCalendar] calendarStart "none" "{{ start.isoformat() }}";
+                  attributes = {
+                    matchup = nextOf [liverpoolCalendar] calendarStart "state_attr(e, 'message')" "{{ detail }}";
+                    # The calendar is on while a match is being played.
+                    label = nextOf [liverpoolCalendar] calendarStart "is_state(e, 'on')" (whenLabel "detail" "false");
+                  };
+                };
+              }
               # The floorplan moves people at home from the sofa to bed while
               # this is on.
               {
@@ -412,6 +486,7 @@ in
                   }
                 ];
               }
+              {sensor = floorplan.widgetSensors ++ floorplan.widgetHome ++ [floorplan.offlineTemplate];}
             ];
             group = {
               hallway_lights = {

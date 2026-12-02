@@ -39,13 +39,20 @@ darwin.lib.darwinSystem {
       ../modules
       (../machines + "/${name}.nix")
       home-manager.darwinModules.home-manager
-      ({pkgs, ...}: {
+      ({
+        config,
+        pkgs,
+        ...
+      }: {
         home-manager = {
           useGlobalPkgs = true;
           useUserPackages = true;
           # Timestamped backups rather than a fixed ".bak" — see lib/hm-backup.nix.
           backupCommand = "${import ./hm-backup.nix pkgs}/bin/hm-backup-file";
           users.${user} = homeManagerUser;
+          sharedModules = [
+            {local.llama-swap.port = config.local.features.llama-swap.port;}
+          ];
         };
       })
     ]

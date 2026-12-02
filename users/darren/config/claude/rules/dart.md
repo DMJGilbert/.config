@@ -31,7 +31,7 @@ paths:
 
 ## Comments
 
-Comments are the exception — see `CLAUDE.md` § Comments for what earns one.
+Comments are the exception — see `~/.claude/conventions.md` § Comments for what earns one.
 
 - `///` dartdoc on public API (classes, members, libraries) is a contract — write it; `public_member_api_docs` enforces it where enabled
 - Do not narrate widget trees in comments — the tree is the description; extract a named widget instead

@@ -12,7 +12,7 @@ paths:
 
 ## Style
 
-- Format with `prettier` (auto-applied via hooks)
+- Format with `prettier` (auto-applied after edits in repos that configure it)
 - Enable strict mode
 - Avoid `any`, use `unknown`
 - Use discriminated unions
@@ -35,7 +35,7 @@ paths:
 
 ## Comments
 
-Comments are the exception — see `CLAUDE.md` § Comments for what earns one.
+Comments are the exception — see `~/.claude/conventions.md` § Comments for what earns one.
 
 - TSDoc (`/** … */`) on exported functions, types and public component props is a contract — write it
 - Never restate a type in a comment: no `@param {string} name` where the signature already says it, no prose describing a union the type already encodes

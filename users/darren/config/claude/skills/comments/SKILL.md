@@ -6,7 +6,7 @@ argument-hint: "[path | --all] [--dry-run]"
 
 # Comments
 
-Bring a set of files up to the standard in `CLAUDE.md` § Comments. That section
+Bring a set of files up to the standard in `~/.claude/conventions.md` § Comments. That section
 is the spec — read it before starting and apply it verbatim; this skill only
 decides scope, delegation and verification.
 
@@ -46,7 +46,7 @@ its report is accepted.
 
 Give every worker the same instruction, with its own file list:
 
-> Apply `CLAUDE.md` § Comments to these files. For each comment decide: keep,
+> Apply `~/.claude/conventions.md` § Comments to these files. For each comment decide: keep,
 > rewrite, or delete.
 >
 > **Delete**: narration of the change or the conversation behind it ("as

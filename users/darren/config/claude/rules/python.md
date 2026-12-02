@@ -9,7 +9,7 @@ paths:
 
 ## Style
 
-- Format with `ruff format` (auto-applied via hooks)
+- Format with `ruff format` (auto-applied after edits in repos that configure it)
 - Lint with `ruff check`; treat warnings as errors in CI
 - Follow PEP 8 line length (88 chars, ruff default)
 - Type-hint public APIs; prefer concrete types over `Any`

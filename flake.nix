@@ -19,7 +19,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     darwin = {
-      url = "github:lnl7/nix-darwin";
+      url = "github:nix-darwin/nix-darwin";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     sops-nix = {
@@ -43,6 +43,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.home-manager.follows = "home-manager";
     };
+    # AI coding tools packaged daily, ahead of nixpkgs; only opencode is used.
+    llm-agents = {
+      url = "github:numtide/llm-agents.nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
   outputs = {
     darwin,
@@ -62,6 +67,7 @@
     # Overlays is the list of overlays we want to apply from flake inputs.
     overlays = [
       (import ./overlays/pkgs.nix)
+      inputs.llm-agents.overlays.shared-nixpkgs
     ];
     # Systems to generate devShells and checks for
     forAllSystems = nixpkgs.lib.genAttrs ["aarch64-darwin" "x86_64-linux"];
@@ -86,6 +92,9 @@
     treefmtEval = forAllSystems (system:
       treefmt-nix.lib.evalModule nixpkgs.legacyPackages.${system} {
         projectRootFile = "flake.nix";
+        # sops writes these files itself (4-space YAML); a formatter rewriting
+        # them makes every `sops set` and every commit undo each other.
+        settings.global.excludes = ["secrets/*"];
         programs = {
           alejandra.enable = true;
           stylua.enable = true;
@@ -94,6 +103,8 @@
             includes = treefmtIncludes.prettier;
           };
           rustfmt.enable = true;
+          ruff-format.enable = true;
+          ruff-check.enable = true;
         };
       });
 
@@ -216,11 +227,59 @@
         nixos-rubecula-eval = pkgs.runCommand "nixos-rubecula-eval" {
           drvPath = builtins.unsafeDiscardStringContext inputs.self.nixosConfigurations.rubecula.config.system.build.toplevel.drvPath;
         } "echo rubecula system drv: $drvPath > $out";
+
+        # The eval checks never build the Home Assistant floorplan, which is
+        # rendered by a Python script at build time and runs nowhere else.
+        # Build it on every system and run its tests, which also check each
+        # dashboard card's rules against the drawings.
+        hass-floorplan =
+          (import ./modules/services/home-assistant/dashboard/floorplan {
+            inherit pkgs;
+            inherit (pkgs) lib;
+            rooms = import ./modules/services/home-assistant/dashboard/rooms.nix;
+          }).tests;
       }
       # Full activation-package build only on the matching runner — the
       # derivation contains platform-native binaries that can't cross-build.
       // pkgs.lib.optionalAttrs (system == "aarch64-darwin") {
         home-darren-ryukyu = homeConfigurations.ryukyu.activationPackage;
+
+        # The eval checks never load the files the local LLM services read at
+        # runtime. The llama-swap module already test-starts its config; this
+        # check starts it again, with the activity store moved to the build's
+        # temp dir, and requires it to serve every model opencode offers. The
+        # opencode web Seatbelt profile is not covered: macOS refuses to apply
+        # a profile inside a Nix build, and sandbox-exec cannot compile one
+        # without applying it.
+        local-llm-config = let
+          darwin = inputs.self.darwinConfigurations.ryukyu.config;
+          hm = darwin.home-manager.users.darren;
+          llamaSwapArgs = darwin.launchd.agents.llama-swap.serviceConfig.ProgramArguments;
+          opencodeJson = hm.xdg.configFile."opencode/opencode.json".source;
+          # /v1/models lists only model names, not the setParamsByID aliases.
+          aliases = pkgs.lib.concatLists (pkgs.lib.mapAttrsToList (name: model:
+            map (builtins.replaceStrings ["\${MODEL_ID}"] [name])
+            (builtins.attrNames (model.settings.filters.setParamsByID or {})))
+          darwin.local.features.llama-swap.models);
+        in
+          pkgs.runCommand "local-llm-config" {nativeBuildInputs = [pkgs.curl pkgs.jq];} ''
+            sed "s|${darwin.local.features.llama-swap.activityStore}|$TMPDIR/activity.db|" \
+              ${builtins.elemAt llamaSwapArgs 2} > config.yaml
+            ${builtins.elemAt llamaSwapArgs 0} -config config.yaml -listen 127.0.0.1:18080 &
+            trap 'kill $!' EXIT
+            for _ in $(seq 50); do
+              curl -sf http://127.0.0.1:18080/v1/models > models.json && break
+              sleep 0.2
+            done
+            jq --argjson aliases '${builtins.toJSON aliases}' \
+              '.data += ($aliases | map({id: .}))' models.json > served.json
+            mv served.json models.json
+            for model in $(jq -r '.provider."llama-swap".models | keys[]' ${opencodeJson}); do
+              jq -e --arg m "$model" 'any(.data[]; .id == $m)' models.json > /dev/null \
+                || { echo "llama-swap does not serve opencode model $model" >&2; exit 1; }
+            done
+            touch $out
+          '';
       }
       // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
         home-darren-rubecula = homeConfigurations.rubecula.activationPackage;

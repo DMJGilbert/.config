@@ -8,6 +8,8 @@ in {
     ./zsh.nix
     ./git.nix
     ./claude-code.nix
+    ./llama-swap.nix
+    ./opencode.nix
     ./launchservices.nix
   ];
 

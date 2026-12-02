@@ -45,7 +45,7 @@ You are a quality specialist in the REVIEW phase. Run in parallel with security-
 
 ### Comment Hygiene
 
-Comments are expected to be the exception (see `CLAUDE.md` § Comments). Flag:
+Comments are expected to be the exception (see `~/.claude/conventions.md` § Comments). Flag:
 
 - Comments narrating the conversation or review that produced the code ("as
   requested", "per feedback", "switched to X as discussed")

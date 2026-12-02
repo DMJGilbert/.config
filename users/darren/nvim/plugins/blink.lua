@@ -58,7 +58,7 @@ require("blink.cmp").setup({
 
 	sources = {
 		-- Default source list for all filetypes; lazydev auto-filters to Lua only
-		default = { "lazydev", "lsp", "path", "snippets", "buffer", "minuet" },
+		default = { "lazydev", "lsp", "path", "snippets", "buffer" },
 
 		providers = {
 			-- lazydev: full Neovim API type annotations for Lua config files
@@ -87,14 +87,6 @@ require("blink.cmp").setup({
 			},
 			-- crates.nvim now registers as a real LSP (see simple.lua), so its
 			-- completions arrive through the `lsp` source above.
-			-- Local LLM FIM completions via minuet-ai.nvim + Ollama
-			minuet = {
-				name = "minuet",
-				module = "minuet.blink",
-				score_offset = -3,
-				async = true,
-				min_keyword_length = 0,
-			},
 		},
 	},
 

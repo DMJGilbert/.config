@@ -5,6 +5,9 @@
 }:
 lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
   home = {
+    # llm-agents.nix tracks Claude Code releases daily; nixpkgs lags.
+    packages = [pkgs.llm-agents.claude-code];
+
     activation = {
       # Symlink agent memory directories into Obsidian vault.
       # This allows `memory: user` auto-injection while keeping files in the vault.
@@ -16,7 +19,7 @@ lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
         VAULT="$HOME/Developer/dmjgilbert/vault/claude/memory"
         AGENT_MEM="$HOME/.claude/agent-memory"
         $DRY_RUN_CMD mkdir -p "$AGENT_MEM"
-        for agent in researcher planner nix hass rust dart frontend backend ui security-reviewer bug-hunter quality-reviewer; do
+        for agent in researcher security-reviewer bug-hunter quality-reviewer; do
           $DRY_RUN_CMD mkdir -p "$VAULT/$agent"
           if [ -L "$AGENT_MEM/$agent" ] || [ ! -e "$AGENT_MEM/$agent" ]; then
             $DRY_RUN_CMD ln -sfn "$VAULT/$agent" "$AGENT_MEM/$agent"
@@ -33,6 +36,8 @@ lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
 
       # Project guidelines
       ".claude/CLAUDE.md".source = ./config/claude/CLAUDE.md;
+      # Imported by CLAUDE.md; opencode loads the same file as its AGENTS.md.
+      ".claude/conventions.md".source = ./config/conventions.md;
 
       # Settings (LSP plugins, model preferences)
       ".claude/settings.json".source = ./config/claude/settings.json;

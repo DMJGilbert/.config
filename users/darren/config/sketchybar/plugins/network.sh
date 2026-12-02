@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-# ifstat may come from Homebrew or from nixpkgs (ifstat-legacy). Prefer PATH so
-# the script isn't pinned to one package manager, falling back to the known
-# Homebrew locations.
+# nixpkgs installs ifstat as `ifstat-legacy`. sketchybar's PATH may not include
+# the home-manager profile, so its absolute path is tried too; plain `ifstat`
+# covers a Homebrew install.
 IFSTAT=""
-for candidate in ifstat /opt/homebrew/bin/ifstat /usr/local/bin/ifstat; do
+for candidate in ifstat-legacy "/etc/profiles/per-user/${USER:-$(id -un)}/bin/ifstat-legacy" ifstat /opt/homebrew/bin/ifstat; do
     if command -v "$candidate" >/dev/null 2>&1; then
         IFSTAT="$candidate"
         break

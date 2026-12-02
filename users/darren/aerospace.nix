@@ -11,6 +11,8 @@ lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
       aerospace
       jankyborders
       sketchybar
+      # Network rates for sketchybar's network plugin.
+      ifstat-legacy
     ];
 
     file = {

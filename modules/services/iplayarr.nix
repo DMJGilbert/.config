@@ -54,7 +54,7 @@ in
       virtualisation.oci-containers = {
         backend = "podman";
         containers.iplayarr = {
-          image = "nikorag/iplayarr@sha256:13639365de480b91f0822189dada92f84b93a002d602d2d0aab09258d145b759";
+          image = "docker.io/nikorag/iplayarr:v1.0.3@sha256:993e75dfa785306501b1a168e6d61aa3eb8b8ff9220b7516a863bde740354488";
           ports = [
             "127.0.0.1:${toString cfg.port}:4404"
           ];

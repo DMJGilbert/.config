@@ -34,7 +34,7 @@ in
       ];
 
       virtualisation.oci-containers.containers.dispatcharr = {
-        image = "ghcr.io/dispatcharr/dispatcharr:latest";
+        image = "ghcr.io/dispatcharr/dispatcharr:0.34.1@sha256:3716ebb0aba133fe8b3d311505dc49966b7fddff742d9ab710ccd19d04658195";
         ports = [
           "127.0.0.1:${toString cfg.port}:9191"
         ];

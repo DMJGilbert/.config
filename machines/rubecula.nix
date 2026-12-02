@@ -26,11 +26,14 @@
 
     services = {
       mediaStorage.enable = true;
-      jellyfin.enable = true;
+      jellyfin = {
+        enable = true;
+        vaapi.enable = true;
+      };
       sonarr.enable = true;
       radarr.enable = true;
       prowlarr.enable = true;
-      jellyseerr.enable = true;
+      seerr.enable = true;
       qbittorrent = {
         enable = true;
         webUIAddress = "0.0.0.0";
@@ -49,6 +52,19 @@
         ];
       };
       pinchflat.enable = true;
+      pocketId = {
+        enable = true;
+        url = "https://auth.gilberts.one";
+        encryptionKeyFile = config.sops.secrets."POCKET_ID_ENCRYPTION_KEY".path;
+      };
+      sso = {
+        enable = true;
+        domain = "sso.gilberts.one";
+        issuerUrl = config.local.services.pocketId.url;
+        cookieDomain = ".gilberts.one";
+        allowedGroups = ["admin"];
+        environmentFile = config.sops.templates."oauth2-proxy-env".path;
+      };
       dispatcharr.enable = true;
       iplayarr = {
         enable = true;
@@ -116,6 +132,12 @@
             proxyPass = "http://127.0.0.1:8123";
             proxyWebsockets = true;
           };
+          "auth.gilberts.one" = {
+            forceSSL = true;
+            useACMEHost = "gilberts.one";
+            internalOnly = true;
+            proxyPass = "http://127.0.0.1:${toString config.local.services.pocketId.port}";
+          };
           "dns.gilberts.one" = {
             forceSSL = true;
             useACMEHost = "gilberts.one";
@@ -123,10 +145,16 @@
             proxyPass = "http://127.0.0.1:5380";
             proxyWebsockets = true;
           };
+          "sso.gilberts.one" = {
+            forceSSL = true;
+            useACMEHost = "gilberts.one";
+            internalOnly = true;
+          };
           "glances.gilberts.one" = {
             forceSSL = true;
             useACMEHost = "gilberts.one";
             internalOnly = true;
+            sso = true;
             proxyPass = "http://127.0.0.1:61208";
             proxyWebsockets = true;
           };
@@ -134,6 +162,9 @@
             forceSSL = true;
             useACMEHost = "gilberts.one";
             internalOnly = true;
+            sso = true;
+            # Push monitors; the token in the path identifies and authorises them.
+            ssoBypass = ["/api/push/"];
             extraConfig = ''
               proxy_buffering off;
             '';
@@ -144,6 +175,8 @@
             forceSSL = true;
             useACMEHost = "gilberts.one";
             internalOnly = true;
+            sso = true;
+            ssoBypass = ["/api/" "/feed/"];
             proxyPass = "http://127.0.0.1:8989";
             proxyWebsockets = true;
           };
@@ -151,6 +184,8 @@
             forceSSL = true;
             useACMEHost = "gilberts.one";
             internalOnly = true;
+            sso = true;
+            ssoBypass = ["/api/" "/feed/"];
             proxyPass = "http://127.0.0.1:7878";
             proxyWebsockets = true;
           };
@@ -158,6 +193,9 @@
             forceSSL = true;
             useACMEHost = "gilberts.one";
             internalOnly = true;
+            sso = true;
+            # Per-indexer Torznab feeds and grabs, keyed by apikey.
+            ssoBypass = ["/api/" "~ ^/[0-9]+/(api|download)"];
             proxyPass = "http://127.0.0.1:9696";
             proxyWebsockets = true;
           };
@@ -172,6 +210,9 @@
             forceSSL = true;
             useACMEHost = "gilberts.one";
             internalOnly = true;
+            # qBittorrent sees nginx at 10.200.200.1, inside its auth-bypass
+            # subnet, so this is the only login in front of the WebUI.
+            sso = true;
             extraConfig = ''
               proxy_buffering off;
               client_max_body_size 100M;
@@ -183,6 +224,7 @@
             forceSSL = true;
             useACMEHost = "gilberts.one";
             internalOnly = true;
+            sso = true;
             proxyPass = "http://127.0.0.1:8945";
             proxyWebsockets = true;
           };
@@ -197,6 +239,10 @@
             forceSSL = true;
             useACMEHost = "gilberts.one";
             internalOnly = true;
+            sso = true;
+            # Newznab/SABnzbd emulation for the *arrs and the Live TV playlist,
+            # both keyed by iPlayarr's API key.
+            ssoBypass = ["/api" "/tv/"];
             proxyPass = "http://127.0.0.1:4404";
             proxyWebsockets = true;
           };
@@ -204,6 +250,7 @@
             forceSSL = true;
             useACMEHost = "gilberts.one";
             internalOnly = true;
+            sso = true;
             proxyPass = "http://127.0.0.1:8082";
             proxyWebsockets = true;
           };
@@ -221,6 +268,7 @@
             forceSSL = true;
             useACMEHost = "gilberts.one";
             internalOnly = true;
+            sso = true;
             proxyPass = "http://127.0.0.1:8080";
             proxyWebsockets = true;
           };
@@ -275,7 +323,8 @@
   # Minimal system-wide tooling. `glances` is provided by services.glances; gcc
   # and nmap are dev/diagnostic tools — install ad-hoc via `nix shell nixpkgs#<pkg>`
   # when actually needed, rather than living in the persistent system closure.
-  environment.systemPackages = with pkgs; [vim unzip];
+  # dix lets `nh os switch --target-host` diff generations on this host.
+  environment.systemPackages = with pkgs; [vim unzip dix];
 
   # Glances system monitoring API - HA Glances integration connects to localhost:61208
   # Web UI accessible via Tailscale SSH tunnel: ssh -L 61208:localhost:61208 rubecula
@@ -287,6 +336,12 @@
       enable = true;
       openFirewall = false;
     };
+
+    # SSO on their vhosts is the login; their ports are not reachable off-box.
+    # `External` is not offered in the web UI, only via config/env.
+    sonarr.settings.auth.method = "External";
+    radarr.settings.auth.method = "External";
+    prowlarr.settings.auth.method = "External";
 
     cross-seed = {
       enable = true;
@@ -377,7 +432,7 @@
         permit_join = false;
         mqtt.server = "mqtt://localhost";
         serial = {
-          port = "/dev/ttyUSB0";
+          port = "/dev/zigbee";
           adapter = "zstack";
         };
         frontend = {

@@ -21,7 +21,6 @@
   "enabledPlugins": {
     "rust-analyzer-lsp@claude-plugins-official": true,
     "typescript-lsp@claude-plugins-official": true,
-    "lua-lsp@claude-plugins-official": true,
     "swift-lsp@claude-plugins-official": true
   },
   "permissions": {
@@ -169,7 +168,6 @@
       "ReadMcpResourceTool",
       "Skill(*)",
       "mcp__memory__*",
-      "mcp__context7__*",
       "mcp__obsidian__*"
     ],
     "ask": [
@@ -291,7 +289,7 @@
       "Bash(systemctl poweroff:*)",
       "Bash(systemctl reboot:*)",
       "Bash(rm -rf /:*)",
-      "Bash(rm -rf /*:*)",
+      "Bash(rm -rf /*)",
       "Bash(rm -rf ~:*)",
       "Bash(rm -rf ~/:*)",
       "Bash(rm -rf $HOME:*)",
@@ -302,7 +300,24 @@
       "Bash(chown -R:*)"
     ]
   },
-  "enabledMcpjsonServers": ["memory", "context7", "obsidian"],
+  "enabledMcpjsonServers": ["memory", "obsidian"],
+  "autoMode": {
+    "environment": [
+      "$defaults",
+      "Source control: github.com/DMJGilbert (personal) and the user's work GitHub organisation, the one whose checkout directory is the sandbox write path under ~/Developer, and all repos under them; other GitHub orgs are third-party clones",
+      "Repos live under ~/Developer: config (this Nix flake for macOS host ryukyu and NixOS host rubecula), dmjgilbert/* (personal), the work organisation's directory (work), other/* (third-party)",
+      "~/.claude/settings.json, CLAUDE.md, agents, skills, rules and hooks are generated from ~/Developer/config/users/darren/config/claude, and ~/.claude/conventions.md from ~/Developer/config/users/darren/config/conventions.md, by home-manager; edit them there, never in ~/.claude",
+      "Trusted package registries: crates.io, registry.npmjs.org, registry.yarnpkg.com, pub.dev, cache.nixos.org",
+      "Trusted local services: Home Assistant (hass-mcp, HASS_HOST on the home LAN) and the Obsidian Local REST API on 127.0.0.1:27123",
+      "Build tooling: Nix flakes with nh; Rust via cargo; Flutter/Dart; Node via npm/pnpm"
+    ],
+    "soft_deny": [
+      "$defaults",
+      "Creating git commits needs an explicit request in the current turn: the user commits manually via /commit",
+      "Activating a system configuration (nh darwin switch, nh os switch, darwin-rebuild switch, nixos-rebuild switch, home-manager switch) needs an explicit request: it changes the live machine",
+      "Calling Home Assistant services that act on physical devices (locks, alarms, heating, covers) or restarting Home Assistant needs an explicit request"
+    ]
+  },
   "sandbox": {
     "enabled": true,
     "autoAllowBashIfSandboxed": true,
@@ -333,11 +348,17 @@
       "allowedDomains": [
         "github.com",
         "*.github.com",
+        "crates.io",
         "*.crates.io",
         "*.npmjs.org",
         "registry.yarnpkg.com",
         "pub.dev",
-        "*.pub.dev"
+        "*.pub.dev",
+        "raw.githubusercontent.com",
+        "cache.nixos.org",
+        "channels.nixos.org",
+        "*.cachix.org",
+        "oldschool.runescape.wiki"
       ],
       "allowUnixSockets": ["/nix/var/nix/daemon-socket/socket"],
       "allowLocalBinding": true
@@ -398,6 +419,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/scripts/require-worker-model.sh",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -413,24 +444,13 @@
         ]
       }
     ],
-    "TeammateIdle": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.claude/scripts/quality-gate.sh",
-            "timeout": 60
-          }
-        ]
-      }
-    ],
     "Stop": [
       {
         "hooks": [
           {
             "type": "command",
             "command": "$HOME/.claude/scripts/quality-gate.sh",
-            "timeout": 60
+            "timeout": 180
           }
         ]
       }

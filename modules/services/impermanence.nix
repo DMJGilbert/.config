@@ -45,6 +45,8 @@ in
           # the service comes back empty.
           "/var/lib/private/technitium-dns-server"
           "/var/lib/private/uptime-kuma"
+          "/var/lib/private/seerr"
+          "/var/lib/pocket-id"
 
           # Home automation
           "/var/lib/hass"

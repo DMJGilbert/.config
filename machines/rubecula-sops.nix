@@ -27,6 +27,19 @@
       "QBITTORRENT_USERNAME" = {sopsFile = ../secrets/rubecula.yaml;};
       "QBITTORRENT_PASSWORD" = {sopsFile = ../secrets/rubecula.yaml;};
       "TECHNITIUM_API_KEY" = {sopsFile = ../secrets/rubecula.yaml;};
+      # Pocket ID's at-rest encryption key: `openssl rand -base64 32`. Losing it
+      # makes the secrets Pocket ID stores unreadable, so keep a copy off-box.
+      "POCKET_ID_ENCRYPTION_KEY" = {sopsFile = ../secrets/rubecula.yaml;};
+      # oauth2-proxy's client in Pocket ID (OIDC Clients → oauth2-proxy).
+      "OAUTH2_PROXY_CLIENT_ID" = {sopsFile = ../secrets/rubecula.yaml;};
+      # Home Assistant's public client in Pocket ID (no secret; PKCE).
+      "HASS_OIDC_CLIENT_ID" = {sopsFile = ../secrets/rubecula.yaml;};
+      "OAUTH2_PROXY_CLIENT_SECRET" = {sopsFile = ../secrets/rubecula.yaml;};
+      # Signs session cookies: `openssl rand -base64 32 | tr -- '+/' '-_'`.
+      "OAUTH2_PROXY_COOKIE_SECRET" = {sopsFile = ../secrets/rubecula.yaml;};
+      # Webhook ID for the opencode overnight notification automation; any
+      # random string, also written to ryukyu's opencode-web notify-url.
+      "OPENCODE_WEBHOOK_ID" = {sopsFile = ../secrets/rubecula.yaml;};
       # restic repository encryption key. Read by restic-backups-state.service,
       # which runs as root. Losing this makes existing backups unreadable, so
       # keep a copy somewhere that is not rubecula.
@@ -43,6 +56,16 @@
       };
     };
     templates = {
+      # HA resolves `!secret` in configuration.yaml from this file.
+      "hass-secrets.yaml" = {
+        content = ''
+          opencode_webhook_id: ${config.sops.placeholder."OPENCODE_WEBHOOK_ID"}
+          auth_oidc_client_id: ${config.sops.placeholder."HASS_OIDC_CLIENT_ID"}
+        '';
+        path = "/var/lib/hass/secrets.yaml";
+        owner = "hass";
+        mode = "0400";
+      };
       "iplayarr-env" = {
         content = ''
           API_KEY=${config.sops.placeholder."IPLAYARR_API_KEY"}
@@ -80,6 +103,14 @@
           }
         '';
         owner = "cross-seed";
+        mode = "0400";
+      };
+      "oauth2-proxy-env" = {
+        content = ''
+          OAUTH2_PROXY_CLIENT_ID=${config.sops.placeholder."OAUTH2_PROXY_CLIENT_ID"}
+          OAUTH2_PROXY_CLIENT_SECRET=${config.sops.placeholder."OAUTH2_PROXY_CLIENT_SECRET"}
+          OAUTH2_PROXY_COOKIE_SECRET=${config.sops.placeholder."OAUTH2_PROXY_COOKIE_SECRET"}
+        '';
         mode = "0400";
       };
       "namecheap-acme-env" = {

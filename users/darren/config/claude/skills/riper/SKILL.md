@@ -28,6 +28,8 @@ On invocation, run the complexity assessment yourself (see `references/complexit
 - **Preview before spawn**: before spawning any agent, state its intended prompt in one line so the user can veto cheaply.
 - **Stand down means stop**: TaskStop teammates/background agents the moment their phase output is accepted — never leave them emitting idle heartbeats.
 - **No open-ended fixers**: never spawn an `acceptEdits` agent with an open-ended "debug and fix it" prompt; diagnose first, then delegate a scoped change.
+- **Report progress**: when agents or a workflow will run for more than a few minutes, say what is running and roughly how long it will take, and say so when something has stalled — the user should never have to ask. Use the wait for independent work that does not touch the agents' files.
+- **Worker models**: pass `model: sonnet` when spawning a `general-purpose` worker — without it the worker inherits the session's Opus — or `fable` where speed matters more than judgement (wide parallel fan-outs). Leave Opus for judgement-heavy work such as review verification; named agents carry their own model.
 
 ### Phase State (survives compaction)
 
@@ -35,7 +37,7 @@ At every phase transition, persist the current phase + pointer to the approved p
 
 ### 1. RESEARCH
 
-**Agent**: researcher (opus)
+**Who**: the lead, inline; the `researcher` agent only per Inline-first above
 **Purpose**: Deep understanding before solutions
 **Reasoning effort**: High (`ultrathink`) for COMPLEX tasks
 
@@ -45,7 +47,7 @@ At every phase transition, persist the current phase + pointer to the approved p
 - Use LSP for navigation (go-to-definition, find-references)
 - Search for related patterns
 - Query memory for prior context
-- Query context7 for library docs
+- Check library docs with WebSearch/WebFetch
 
 **Output**: Problem summary, relevant files, constraints, open questions
 
@@ -62,17 +64,18 @@ At every phase transition, persist the current phase + pointer to the approved p
 
 ### 2. INNOVATE
 
-**Agent**: researcher (opus)
+**Who**: whoever ran RESEARCH
 **Purpose**: Generate multiple approaches
 **Reasoning effort**: High (`ultrathink`) for COMPLEX tasks
 
 **Actions**:
 
 - Brainstorm 2-4 distinct solutions
+- Always include the minimal option: the smallest change, interface or option set that meets the goal. The user repeatedly asks to simplify designs that grew too broad, so the minimal option is the baseline others must beat
 - For each, identify pros/cons/risks
 - Consider trade-offs
 
-**Output**: Options with trade-offs for planner
+**Output**: Options with trade-offs, as a numbered or lettered list the user can pick from by label
 
 **Rule**: Do NOT pick a winner yet
 
@@ -87,8 +90,10 @@ At every phase transition, persist the current phase + pointer to the approved p
 
 ### 3. PLAN
 
-**Runs inline** (the `planner` agent was removed — it was never spawned)
+**Runs inline**
 **Purpose**: Create implementation specification
+
+**Plan-only requests**: when the user asks for a plan, proposal or documentation only ("keep it as a plan", "don't implement"), stop once the plan is saved — no EXECUTE, even after approval-sounding replies, until they ask for implementation.
 
 **Actions**:
 
@@ -125,8 +130,9 @@ At every phase transition, persist the current phase + pointer to the approved p
 - Task list
 - Files affected
 - Risks identified
+- A spike, when the plan rests on an unproven assumption: offer a throwaway proof of the riskiest part before the user commits to the plan
 
-**Wait for**: User approval or feedback
+**Wait for**: User approval or feedback. On personal projects (`~/Developer/dmjgilbert`) the user often delegates the choices ("go with your recommendations") — then decide and say what was decided; on work projects present each decision.
 
 **On rejection**: Return to PLAN (or RESEARCH if fundamental issue)
 
@@ -140,15 +146,15 @@ At every phase transition, persist the current phase + pointer to the approved p
 
 ### 5. EXECUTE
 
-**Agent**: Domain agents (sonnet)
+**Who**: the lead; `general-purpose` subagents (see Worker models) for independent, scoped file sets
 **Purpose**: Implement the plan
 
 **Actions**:
 
 - Execute in batches of 3 tasks
 - After each batch: verify results, present status, pause for feedback
-- Use appropriate domain agent per file type
 - Run tests after each task
+- For a UI change, look at the result (screenshot, browser, rendered output) before handing it back — the user should not be the first to see it
 - Sequential execution for multi-language
 
 **Batch checkpoint protocol**:
@@ -167,30 +173,18 @@ At every phase transition, persist the current phase + pointer to the approved p
 - The plan doesn't match the actual codebase state
 - 3+ fix attempts fail on the same issue (circuit breaker)
 
-**Agent selection**:
-
-| Extension   | Agent    |
-| ----------- | -------- |
-| .nix        | nix      |
-| .rs         | rust     |
-| .ts, .tsx   | frontend |
-| .js (node)  | backend  |
-| .html, .css | ui       |
-| .dart       | dart     |
-| .yaml (HA)  | hass     |
-
 **Execution mode** (determined in PLAN phase): see canonical table in `references/complexity.md` (§ Execution Mode Selection). RIPER uses `subagent` / `team` / `workflow`; the `direct` mode bypasses RIPER and is selected by the gate before this skill runs.
 
 **Rule**: Follow the plan, don't improvise
 
 **Deviation checkpoint**: If execution requires reversing a decision the user previously approved or stated (library choice, design direction), or adding a dependency, submodule, or config default not named in the approved plan, STOP and confirm first — one sentence stating the change and why, before the tool call that makes it. Silent pivots are the failure mode; friction with the approved approach is a checkpoint, not an implementation detail.
 
-**Committing**: Never include commit steps in plans or task batches unless the user explicitly requested committing — the user always commits manually via `/commit`.
+**Committing**: Never include commit steps in plans or task batches unless the user explicitly requested committing — the user always commits manually via `/commit`. When work splits into several logical commits, propose the split and the messages instead.
 
 **Exit criteria** (advance only when all true):
 
 - All tasks from the plan complete
-- Each task has verification output cited (per Verification Gate in CLAUDE.md)
+- Each task has verification output cited (per Verification Gate in `~/.claude/conventions.md`)
 - No outstanding fix attempts (circuit breaker not tripped)
 - Diff is ready for REVIEW phase
 
@@ -222,13 +216,7 @@ At every phase transition, persist the current phase + pointer to the approved p
 
 ### Processing Review Findings
 
-When review findings require fixes:
-
-1. Read all findings before acting
-2. Verify each suggestion against actual code (reviewers can be wrong)
-3. Fix one issue at a time, test between each
-4. Push back technically if a suggestion doesn't apply
-5. Re-run reviewers after fixes to confirm resolution
+Follow `CLAUDE.md` § Receiving Review Feedback, then re-run the reviewers after fixes to confirm resolution.
 
 **Exit criteria** (workflow complete when all true):
 
@@ -247,7 +235,7 @@ These positive checks make phase-skipping detectable rather than relying on "don
 
 1. **Before INNOVATE** — state the 3-bullet RESEARCH summary back (problem, relevant files, open questions). If you can't, you skipped RESEARCH.
 2. **Before EXECUTE** — restate the PLAN's task list verbatim (1 line per task). If you're improvising, this check fails.
-3. **Before declaring task done** — cite the verification command output (per Verification Gate in CLAUDE.md). If you can't cite, you skipped verification.
+3. **Before declaring task done** — cite the verification command output (per Verification Gate in `~/.claude/conventions.md`). If you can't cite, you skipped verification.
 4. **Before REVIEW** — confirm all PLAN tasks have verification output cited. If not, EXECUTE hasn't actually exited.
 5. **Before merge/handoff** — state the merge recommendation from REVIEW (ready / needs fixes / block). Implicit "looks fine" is not a recommendation.
 
@@ -264,24 +252,4 @@ Each check has a corresponding **Exit criteria** block in the phase definitions 
 
 ## Team Execution (Swarm Mode)
 
-When plan specifies team execution:
-
-### Setup
-
-1. Lead spawns teammates via the Agent tool (`subagent_type`) or natural-language team instructions
-2. Worktree isolation is the default; set `worktree.bgIsolation: "none"` in settings.json to allow working-copy edits
-3. Assign file ownership per teammate (no overlaps)
-4. Define dependency waves in plan
-
-### Execution
-
-1. **Wave-by-wave**: All teammates in wave 1 execute in parallel → wait → wave 2
-2. **No overlapping writes**: Shared read access, exclusive write ownership
-3. **Report to lead**: Teammates flag completion and blockers
-4. **Lead coordinates**: Resolves conflicts, manages dependencies, makes trade-offs
-
-### Completion
-
-- All teammates report findings
-- Lead aggregates changes
-- REVIEW phase examines full changeset
+When the plan specifies team execution, follow `team-patterns.md`: exclusive file ownership per teammate, dependency waves executed in order, teammates report completion and blockers to the lead, and REVIEW examines the combined changeset.

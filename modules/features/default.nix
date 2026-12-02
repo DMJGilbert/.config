@@ -2,6 +2,6 @@
   imports = [
     ./ccache.nix
     ./docker.nix
-    ./ollama.nix
+    ./llama-swap.nix
   ];
 }

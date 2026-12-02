@@ -2,15 +2,111 @@
   username = "darren";
   userHome = "/Users/${username}";
   hmApps = "${userHome}/Applications/Home Manager Apps";
+  llamaServerArgs = [
+    "--flash-attn"
+    "on"
+    "--cache-type-k"
+    "q8_0"
+    "--cache-type-v"
+    "q8_0"
+    "--n-gpu-layers"
+    "99"
+    "--jinja"
+  ];
+  # Dense, so roughly a quarter of qwen3.6's speed, traded for stronger
+  # instruction following. 16.6 GB weights; one slot. reasoning_effort is a
+  # top-level request field that defaults to xhigh.
+  qwen38 = {
+    repo = "unsloth/Qwen3.8-27B-GGUF";
+    file = "Qwen3.8-27B-UD-Q4_K_M.gguf";
+    revision = "ce331efc48d5722b4b8041f72793e530eae18d9b";
+    sha256 = "1bce504dfecd84153666928a41d8a66706f0158d3a317bc5196b72819d7dc529";
+    # Reloading costs a full uncached prefill (~18 min at 60k tokens), so
+    # the model stays loaded through a wait on a permission prompt.
+    ttl = 3600;
+    # The model is hybrid: 48 of its 64 layers are recurrent, so llama.cpp can
+    # only resume a changed prompt from a saved checkpoint. Denser checkpoints
+    # shorten that re-prefill, and a 10 GB prompt cache holds a full 128k
+    # session when another request takes the slot (measured 8.5 GB of saved
+    # state, checkpoints included, at 116k tokens).
+    args =
+      llamaServerArgs
+      ++ [
+        "--cache-ram"
+        "10240"
+        "--checkpoint-min-step"
+        "2048"
+        "--ctx-size"
+        "131072"
+        "--parallel"
+        "1"
+      ];
+    settings.filters.setParamsByID."\${MODEL_ID}" = {
+      reasoning_effort = "medium";
+      temperature = 1.0;
+      top_p = 0.95;
+      top_k = 20;
+      min_p = 0.0;
+    };
+  };
 in {
   imports = [./shared.nix];
 
   # Enable cross-platform services via feature-flag modules
   local.services.tailscale.enable = true;
 
-  local.features.ollama = {
+  # llama-swap keeps one model loaded at a time, each within ~22 GB wired, and
+  # stops it after the TTL. Every model gets 128k per slot, so clients cap their
+  # context at 131072. Sampling follows each model card.
+  local.features.llama-swap = {
     enable = true;
-    models = ["qwen2.5-coder:7b-base"];
+    models = {
+      # ~21 GB wired (17.7 GB weights + q8_0 KV for 2x128k). The baseline the
+      # other models are trialled against.
+      "qwen3.6" = {
+        repo = "unsloth/Qwen3.6-35B-A3B-GGUF";
+        file = "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf";
+        revision = "a483e9e6cbd595906af30beda3187c2663a1118c";
+        sha256 = "649d7508507b84638732c4f52c24c8b15843c6dca2f3ff793ae07c14a67ebbb3";
+        args =
+          llamaServerArgs
+          ++ [
+            "--cache-ram"
+            "2048"
+            "--ctx-size"
+            "262144"
+            "--parallel"
+            "2"
+            "--temp"
+            "0.6"
+            "--top-p"
+            "0.95"
+            "--top-k"
+            "20"
+          ];
+        # The --temp/--top-p/--top-k flags are only defaults that a client's own
+        # values replace (Claude Code sends temperature 1), so they are enforced
+        # per request here.
+        settings.filters.setParamsByID = {
+          "\${MODEL_ID}" = {
+            chat_template_kwargs.preserve_thinking = true;
+            temperature = 0.6;
+            top_p = 0.95;
+            top_k = 20;
+          };
+          "\${MODEL_ID}:fast" = {
+            chat_template_kwargs.enable_thinking = false;
+            temperature = 0.7;
+            top_p = 0.8;
+            presence_penalty = 1.5;
+          };
+        };
+      };
+      "qwen3.8-27b" = qwen38;
+      # A/B trial: drafts tokens by matching n-grams already in the context,
+      # which suits an agent that re-emits code it has just read.
+      "qwen3.8-27b-ngram" = qwen38 // {args = qwen38.args ++ ["--spec-type" "ngram-mod"];};
+    };
   };
 
   security.pam.services.sudo_local.touchIdAuth = true;

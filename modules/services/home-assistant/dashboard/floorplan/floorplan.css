@@ -5,10 +5,14 @@
  * lines by painting nearer faces over farther ones, which only works while
  * fills match what is behind them.
  *
- * ha-floorplan rules set data-on="1" on a room's floor and countdown while
- * its lights are on, and on a device, door, motion ring or marker while its
- * entity is active. The tile and strip styles serve render.py's landscape
- * and portrait layouts.
+ * ha-floorplan rules set data-on="1" on a room's floor and countdown, and
+ * on the home view its leader, anchor and strip, while its lights are on;
+ * and on a tile, device, door, motion ring or marker while its entity is
+ * active.
+ *
+ * render.py sets --fp-zoom on a room header, a crop of the flat shown
+ * larger than the home view's whole drawing; line widths are multiplied by
+ * it so they keep the home view's weight.
  */
 .fp-root {
   --fp-bg: var(--primary-background-color, #1e1e2e);
@@ -17,6 +21,7 @@
   --fp-accent: var(--accent-color, #fab387);
   --fp-heat: var(--red-color, #f38ba8);
   --fp-cool: var(--blue-color, #89b4fa);
+  --fp-warn: var(--error-color, #f38ba8);
   --fp-daylight: color-mix(in srgb, var(--amber-color, #f9e2af) 40%, white);
   --fp-glow: color-mix(in srgb, var(--fp-accent) 24%, var(--fp-bg));
   --fp-tile: color-mix(in srgb, var(--fp-line) 7%, var(--fp-bg));
@@ -49,7 +54,7 @@
 .fp-floor-edge {
   fill: none;
   stroke: var(--fp-line);
-  stroke-width: 0.6;
+  stroke-width: calc(0.6 * var(--fp-zoom, 1));
   opacity: 0.35;
 }
 
@@ -71,18 +76,29 @@
 .fp-root .fp-rain *,
 .fp-root .fp-tile :not(.fp-hit),
 .fp-root .fp-door *,
+.fp-root .fp-offline :not(.fp-hit),
 .fp-root .fp-motion *,
 .fp-root .fp-device,
 .fp-root .fp-device-glow,
 .fp-root .fp-focus-fade,
+.fp-root .fp-strip-title :not(.fp-hit),
 .fp-root .fp-marker :not(.fp-hit) {
   pointer-events: none !important;
+}
+/*
+ * A room header's info strip covers the flat drawn below its crop, so it
+ * takes the taps that land between its tiles: they would otherwise reach a
+ * hidden floor and open another room.
+ */
+.fp-root .fp-info-bg {
+  pointer-events: all !important;
 }
 
 /*
  * Room view headers: the rest of the flat fades behind a veil, and markers
- * stand where the room's lights, switches and media players are. ha-floorplan
- * rules set data-on="1" on a marker while its entity is on or playing.
+ * stand where the room's lights, switches, fans, vacuums and media players
+ * are. ha-floorplan rules set data-on="1" on a marker while its entity's
+ * state is in fixtures.nix `markerActive` for its kind.
  */
 .fp-focus-fade {
   fill: var(--fp-bg);
@@ -104,7 +120,7 @@
 .fp-marker-body {
   fill: var(--fp-bg);
   stroke: var(--fp-dim);
-  stroke-width: 2.4;
+  stroke-width: calc(2.4 * var(--fp-zoom, 1));
   transition:
     fill 0.3s ease,
     stroke 0.3s ease;
@@ -112,7 +128,7 @@
 .fp-marker-glyph {
   fill: none;
   stroke: var(--fp-dim);
-  stroke-width: 2.6;
+  stroke-width: calc(2.6 * var(--fp-zoom, 1));
   stroke-linejoin: round;
   stroke-linecap: round;
 }
@@ -145,7 +161,7 @@
   text-anchor: middle;
   paint-order: stroke;
   stroke: var(--fp-bg);
-  stroke-width: 6;
+  stroke-width: calc(6 * var(--fp-zoom, 1));
   stroke-linejoin: round;
   fill: var(--fp-dim);
 }
@@ -163,7 +179,7 @@
 .fp-device {
   fill: var(--fp-bg);
   stroke: var(--fp-line);
-  stroke-width: 0.9;
+  stroke-width: calc(0.9 * var(--fp-zoom, 1));
   stroke-linejoin: round;
   transition: fill 0.4s ease;
 }
@@ -254,17 +270,19 @@
  * part way through by the seconds already gone. data-run alternates a/b on
  * each (re)start, since only a new animation name restarts an animation;
  * data-on (the room's lights) hides it while the lights are already off.
+ * Hidden by visibility, not display: display: none would stop the drain,
+ * and lights switched back on mid-run would restart it from stale time.
  */
 .fp-countdown {
-  display: none;
+  visibility: hidden;
   fill: none;
-  stroke-width: 3;
+  stroke-width: calc(3 * var(--fp-zoom, 1));
   stroke-linecap: round;
 }
 .fp-countdown[data-on="1"][data-run="a"],
 .fp-countdown[data-on="1"][data-run="b"],
 .fp-countdown[data-on="1"][data-run="paused"] {
-  display: inline;
+  visibility: visible;
 }
 .fp-countdown-track {
   stroke: var(--fp-dim);
@@ -310,7 +328,7 @@
   display: none;
   fill: none;
   stroke: var(--fp-accent);
-  stroke-width: 2.5;
+  stroke-width: calc(2.5 * var(--fp-zoom, 1));
   stroke-linecap: round;
 }
 .fp-device-group[data-on="1"] .fp-effect {
@@ -367,7 +385,7 @@
 }
 .fp-pin-stem {
   stroke: var(--fp-accent);
-  stroke-width: 3;
+  stroke-width: calc(3 * var(--fp-zoom, 1));
 }
 .fp-pin-head {
   fill: var(--fp-accent);
@@ -388,6 +406,35 @@
     transform: none;
     opacity: 1;
   }
+}
+
+/*
+ * A watched device (watched.nix) gets a warning pin where it is while it is
+ * offline; the rule marks it data-on="1".
+ */
+.fp-offline {
+  display: none;
+  cursor: pointer;
+}
+.fp-offline[data-on="1"] {
+  display: inline;
+}
+.fp-offline[data-on="1"] .fp-pin {
+  animation: fp-pin-drop 0.45s cubic-bezier(0.3, 1.4, 0.6, 1);
+}
+.fp-offline .fp-pin-shadow,
+.fp-offline .fp-pin-head {
+  fill: var(--fp-warn);
+}
+.fp-offline .fp-pin-stem {
+  stroke: var(--fp-warn);
+  stroke-width: calc(2 * var(--fp-zoom, 1));
+}
+.fp-offline-mark {
+  fill: var(--fp-bg);
+  font-family: var(--fp-font);
+  font-weight: 700;
+  text-anchor: middle;
 }
 
 /*
@@ -449,7 +496,8 @@
     transform: scale(1);
     animation-delay: 0.8s;
   }
-  .fp-door[data-on="1"] .fp-pin {
+  .fp-door[data-on="1"] .fp-pin,
+  .fp-offline[data-on="1"] .fp-pin {
     animation: none;
   }
 }
@@ -470,15 +518,15 @@
   stroke-linejoin: round;
 }
 .fp-wall {
-  stroke-width: 1.4;
+  stroke-width: calc(1.4 * var(--fp-zoom, 1));
 }
 .fp-furniture {
-  stroke-width: 0.9;
+  stroke-width: calc(0.9 * var(--fp-zoom, 1));
 }
 .fp-window {
   fill: none;
   stroke: var(--fp-line);
-  stroke-width: 0.8;
+  stroke-width: calc(0.8 * var(--fp-zoom, 1));
   transition:
     fill 1s ease,
     stroke 1s ease;
@@ -499,7 +547,7 @@
   stroke: var(--fp-daylight);
 }
 [data-daylight="1"] line.fp-window {
-  stroke-width: 2.5;
+  stroke-width: calc(2.5 * var(--fp-zoom, 1));
 }
 [data-daylight="0"] .fp-window {
   fill: color-mix(in srgb, var(--fp-dim) 12%, var(--fp-bg));
@@ -518,7 +566,7 @@
 }
 .fp-rain line {
   stroke: var(--fp-cool);
-  stroke-width: 1.6;
+  stroke-width: calc(1.6 * var(--fp-zoom, 1));
   stroke-linecap: round;
   stroke-dasharray: 14 60;
   opacity: 0.75;
@@ -624,6 +672,35 @@
   font-family: var(--fp-font);
   font-weight: 500;
   text-anchor: middle;
+}
+/* A wide tile's value and detail sit beside its icon, left-aligned. */
+.fp-tile-value,
+.fp-tile-detail {
+  text-anchor: start;
+}
+.fp-tile-value {
+  fill: var(--fp-line);
+  font-weight: 600;
+}
+.fp-tile-detail {
+  font-weight: 400;
+}
+/* A room header's readings are coloured outside the comfort bands. */
+.fp-tile-value[data-level="cold"],
+.fp-tile-value[data-level="damp"] {
+  fill: var(--blue-color, #2196f3);
+}
+.fp-tile-value[data-level="warm"],
+.fp-tile-value[data-level="dry"] {
+  fill: var(--orange-color, #ff9800);
+}
+/* The home strip's offline count turns the warning colour above zero. */
+.fp-tile-value[data-alert="1"] {
+  fill: var(--fp-warn);
+}
+/* A room header's info strip sits on the page, clear of the faded flat. */
+.fp-info-bg {
+  fill: var(--fp-bg);
 }
 .fp-tile[data-on="1"] .fp-tile-bg {
   fill: var(--fp-accent);

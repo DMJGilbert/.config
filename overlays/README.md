@@ -7,11 +7,10 @@ Package overlays for custom builds not available in nixpkgs.
 ```
 overlays/
 ├── pkgs.nix                    # Overlay entry — wires the per-package files below
-├── cross-seed.nix              # Pinned cross-seed (qBittorrent 204-bypass fix)
+├── cross-seed.nix              # cross-seed 6.13.9 security release (nixpkgs has 6.13.7)
 ├── ha-floorplan.nix            # Floorplan for HA
 ├── hass-catppuccin.nix         # Catppuccin theme for HA
 ├── lovelace-layout-card.nix    # Layout card
-├── lovelace-state-switch.nix   # State switch card
 └── README.md
 ```
 
@@ -19,16 +18,15 @@ overlays/
 
 ## Packages
 
-| Package                 | Description                                                                   |
-| ----------------------- | ----------------------------------------------------------------------------- |
-| `cross-seed`            | Cross-seeding bot, pinned to v6.13.7 (fixes qBittorrent HTTP 204 bypass-auth) |
-| `ha-floorplan`          | SVG floor plans for Home Assistant                                            |
-| `hass-catppuccin`       | Catppuccin theme for Home Assistant                                           |
-| `lovelace-layout-card`  | Custom grid layouts for dashboards                                            |
-| `lovelace-state-switch` | Dynamically replace cards depending on state                                  |
+| Package                | Description                                                 |
+| ---------------------- | ----------------------------------------------------------- |
+| `cross-seed`           | Cross-seeding bot, 6.13.9 security release ahead of nixpkgs |
+| `ha-floorplan`         | SVG floor plans for Home Assistant                          |
+| `hass-catppuccin`      | Catppuccin theme for Home Assistant                         |
+| `lovelace-layout-card` | Custom grid layouts for dashboards                          |
 
 Packages available in nixpkgs (use `home-assistant-custom-lovelace-modules.*`):
-`bubble-card`, `auto-entities`, `mushroom`, `button-card`, `card-mod`
+`bubble-card`, `auto-entities`, `button-card`
 
 ## Adding a New Package
 

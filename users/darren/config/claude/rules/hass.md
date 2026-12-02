@@ -17,7 +17,7 @@ paths:
 - Add descriptions for clarity
 - Prefer `choose` over multiple automations
 - Use `variables` for reusable values
-- Test with `developer-tools/template`
+- Test with the template tester at `/config/tools/template` (Settings → Developer tools)
 
 ## Dashboards
 

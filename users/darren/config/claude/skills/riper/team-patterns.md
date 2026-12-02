@@ -10,10 +10,9 @@ Execution-mode selection (`direct` / `subagent` / `team` / `workflow`) is canoni
 
 - 3 teammates is the sweet spot; more adds coordination overhead
 - Spawn teammates via the Agent tool (`subagent_type`) or natural-language instructions to the lead
-- Worktree isolation is the default; to allow teammates to edit the working copy directly, set `worktree.bgIsolation: "none"` in settings.json
 - Assign file ownership per teammate to avoid overwrites
 - Size tasks at 5-6 per teammate
-- Use Opus for lead, Sonnet for teammates
+- Use Opus for lead; teammates on Sonnet, or Fable where speed matters more than judgement
 - Require plan approval for risky changes before teammates implement
 - Plan phase identifies dependency waves; team executes wave by wave
 - **Caveat**: `skills:` and `mcpServers:` frontmatter fields in agent definitions are **not applied** when that agent runs as a teammate (only when run as a subagent)
@@ -22,13 +21,13 @@ Execution-mode selection (`direct` / `subagent` / `team` / `workflow`) is canoni
 
 **Full-Stack Feature** — API endpoint + frontend UI + infrastructure:
 
-- Teammates: backend, frontend, nix (or hass)
-- Waves: 1) backend implements API → 2) frontend consumes API (parallel with nix) → 3) integration tests
-- File ownership: backend owns `src/api/`, frontend owns `src/components/`, nix owns `*.nix`
+- Teammates: one `general-purpose` teammate per layer (API, UI, Nix)
+- Waves: 1) API teammate implements the endpoint → 2) UI teammate consumes it (parallel with Nix) → 3) integration tests
+- File ownership: API owns `src/api/`, UI owns `src/components/`, Nix owns `*.nix`
 
 **Research Sprint** — Explore 3 different implementation approaches:
 
-- Teammates: 3x researcher (Sonnet), each explores one approach
+- Teammates: 3x `researcher` (Opus), each explores one approach
 - Process: parallel exploration → reconvene → the lead selects winner
 
 **Bug Hunt** — Critical bug with unclear root cause:
@@ -38,7 +37,7 @@ Execution-mode selection (`direct` / `subagent` / `team` / `workflow`) is canoni
 
 **Migration** — Large refactor across multiple layers:
 
-- Teammates: domain agents per layer (e.g. rust + dart + frontend + nix)
+- Teammates: one `general-purpose` teammate per layer (e.g. Rust core, Dart client, web UI, Nix)
 - Waves: 1) backend breaking changes → 2) all clients update in parallel → 3) integration
 
 ## Anti-Patterns

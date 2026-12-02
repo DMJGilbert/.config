@@ -40,6 +40,10 @@ _: {
         rerere.enabled = true;
         merge.conflictstyle = "diff3";
         diff.colorMoved = "default";
+        # A bare repo planted inside a project (e.g. by a sandboxed agent)
+        # would otherwise be picked up, with its own config and hooks, by any
+        # git command run in that directory.
+        safe.bareRepository = "explicit";
         alias = {
           st = "status";
           co = "checkout";

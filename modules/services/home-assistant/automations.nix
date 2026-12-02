@@ -1,6 +1,9 @@
 # Home Assistant automations
 # Extracted from default.nix for maintainability
-{lib}: let
+{
+  lib,
+  widgetEntities,
+}: let
   # An entity being removed or re-added (integration reload, device
   # re-interview) changes state from or to None and would replay its last
   # state as if it had just changed.
@@ -1219,5 +1222,90 @@ in [
       {delay.minutes = 30;}
     ];
     mode = "single";
+  }
+
+  # Remote Calendar fetches its feed once a day; kickoffs moved for TV are
+  # usually announced a few weeks ahead, so four fetches a day keep up.
+  {
+    id = "liverpool_calendar_refresh";
+    alias = "Liverpool calendar refresh";
+    description = "Fetches the Liverpool fixtures feed every 6 hours";
+    triggers = [
+      {
+        trigger = "time_pattern";
+        hours = "/6";
+      }
+    ];
+    actions = [
+      {
+        action = "homeassistant.update_entity";
+        target.entity_id = "calendar.liverpool";
+      }
+    ];
+    mode = "single";
+  }
+
+  # iOS allows an app around 40–70 widget reloads a day, so a change to what
+  # the widgets show (floorplan widgetEntities) pushes one after 30 s to
+  # gather a burst of changes,
+  # then holds off 20 min (mode single drops triggers meanwhile; iOS's own
+  # refresh picks those up). Daytime only: at most 48 a day.
+  {
+    id = "widgets_refresh";
+    alias = "Widgets refresh";
+    description = "Reloads the iPhone's widgets when a room's lights or motion, or the home summary, change; at most every 20 min";
+    triggers = [
+      {
+        trigger = "state";
+        entity_id = widgetEntities;
+        # A sensor dropping out and back would spend the 20 min on nothing.
+        # Setting these also skips attribute-only changes, such as dimming.
+        not_from = ["unavailable" "unknown"];
+        not_to = ["unavailable" "unknown"];
+      }
+    ];
+    conditions = [
+      ignoreEntityChurn
+      {
+        condition = "time";
+        after = "07:00:00";
+        before = "23:00:00";
+      }
+    ];
+    actions = [
+      {delay.seconds = 30;}
+      {
+        action = "notify.mobile_app_hatchling";
+        data.message = "update_widgets";
+      }
+      {delay.minutes = 20;}
+    ];
+    mode = "single";
+    max_exceeded = "silent";
+  }
+  {
+    id = "opencode_overnight_notify";
+    alias = "opencode overnight notification";
+    # Posted by ryukyu's opencode-web plugin from LAN or Tailscale, so not
+    # local_only (HA does not count 100.64/10 as local); the ID is the secret.
+    triggers = [
+      {
+        trigger = "webhook";
+        webhook_id = "!secret opencode_webhook_id";
+        allowed_methods = ["POST"];
+        local_only = false;
+      }
+    ];
+    actions = [
+      {
+        action = "notify.mobile_app_hatchling";
+        data = {
+          title = "{{ trigger.json.title | default('opencode') }}";
+          message = "{{ trigger.json.message | default('') }}";
+          data.push.interruption-level = "{{ 'time-sensitive' if trigger.json.urgent | default(false) else 'active' }}";
+        };
+      }
+    ];
+    mode = "queued";
   }
 ]

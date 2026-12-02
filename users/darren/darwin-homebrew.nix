@@ -9,10 +9,8 @@ _: {
     global.brewfile = true;
     brews = [
       "xcode-build-server" # sourcekit-lsp outside of xcode
-      "ifstat"
     ];
     casks = [
-      "claude-code"
       "clickup"
       "displaylink"
       "docker-desktop"

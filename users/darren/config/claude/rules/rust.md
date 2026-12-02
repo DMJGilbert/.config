@@ -30,7 +30,7 @@ paths:
 
 ## Comments
 
-Comments are the exception — see `CLAUDE.md` § Comments for what earns one.
+Comments are the exception — see `~/.claude/conventions.md` § Comments for what earns one.
 
 - `///` and `//!` rustdoc on public items is a contract, not commentary — write it, and keep it accurate through refactors
 - Every `unsafe` block carries a `// SAFETY:` comment naming the invariant that makes it sound (see Security)

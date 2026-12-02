@@ -381,22 +381,35 @@ Set \`line\` only from the checker's own reported line number.`,
   () =>
     pipeline(
       REVIEWERS,
-      (r) =>
-        agent(
-          `Review the following change set for ${r.focus}
+      async (r) => {
+        const prompt = `Review the following change set for ${r.focus}
 
 ONLY the above concern — the other reviewers cover the rest.
 
 ${SCOPE_BRIEF}
 
-${REVIEW_RULES}`,
-          {
-            ...(r.agentType ? { agentType: r.agentType } : {}),
-            label: `review:${r.key}`,
-            phase: "Review",
-            schema: FINDINGS_SCHEMA,
-          },
-        ),
+${REVIEW_RULES}`;
+        const opts = {
+          label: `review:${r.key}`,
+          phase: "Review",
+          schema: FINDINGS_SCHEMA,
+        };
+        if (!r.agentType) return agent(prompt, opts);
+        // A custom agent type whose tool list lacks StructuredOutput ends without
+        // returning findings; the default agent always can, so retry once with it.
+        try {
+          const review = await agent(prompt, {
+            ...opts,
+            agentType: r.agentType,
+          });
+          if (review) return review;
+        } catch (e) {
+          log(
+            `review:${r.key} as ${r.agentType} failed (${e}); retrying as the default agent`,
+          );
+        }
+        return agent(prompt, { ...opts, label: `review:${r.key}:retry` });
+      },
       (review, r) => {
         if (!review) return null;
         const findings = review.findings || [];

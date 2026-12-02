@@ -1,10 +1,27 @@
 {
   config,
   lib,
+  pkgs,
   isLinux,
   ...
 }: let
   cfg = config.local.services.nginx;
+
+  # nixpkgs' recommended proxy headers, except X-Forwarded-For: theirs appends
+  # to whatever the client sent, and nothing sits in front of this nginx, so a
+  # client-supplied value is always forged. Backends that trust it as the
+  # client address (Sonarr's local-address auth, CVE-2026-30975) would treat a
+  # spoofed internal address as local. X-Forwarded-Port is extra: Home
+  # Assistant's OIDC sign-in builds its callback URL from it.
+  proxyHeaders = pkgs.writeText "nginx-proxy-headers.conf" ''
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Port $server_port;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Server $hostname;
+  '';
 
   # Render an nginx source allowlist. Emitted at server level so it guards every
   # location in the vhost, including any added later. Order matters: nginx
@@ -94,6 +111,29 @@ in
                 not interfere with DNS-01 certificate issuance.
               '';
             };
+
+            sso = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+              description = ''
+                Require a sign-in through `local.services.sso` (oauth2-proxy)
+                before any request reaches the backend. Clients that call the
+                backend's API directly through this vhost must then sign in
+                too, or use the backend's local port instead.
+              '';
+            };
+
+            ssoBypass = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [];
+              example = ["/api/" "~ ^/[0-9]+/api"];
+              description = ''
+                nginx location matches that skip the SSO check and go straight
+                to `proxyPass`, for machine clients (other services, phone apps)
+                that cannot sign in. Only list paths the backend authenticates
+                itself, such as an API that requires a key.
+              '';
+            };
           };
         });
         default = {};
@@ -122,6 +162,24 @@ in
             traffic to them. Set internalSources to your Tailscale/LAN ranges.
           '';
         }
+        {
+          # Without local.services.sso nothing wires auth_request in, and the
+          # vhost would serve unauthenticated while looking protected.
+          assertion =
+            config.local.services.sso.enable
+            || !(lib.any (v: v.sso) (lib.attrValues cfg.virtualHosts));
+          message = ''
+            local.services.nginx: one or more virtual hosts set `sso = true` but
+            local.services.sso is not enabled, so they would be unprotected.
+          '';
+        }
+        {
+          assertion = lib.all (v: v.ssoBypass == [] || (v.sso && v.proxyPass != null)) (lib.attrValues cfg.virtualHosts);
+          message = ''
+            local.services.nginx: `ssoBypass` needs `sso = true` and a `proxyPass`
+            on the same virtual host.
+          '';
+        }
       ];
 
       security.acme = lib.mkIf cfg.acme.acceptTerms {
@@ -140,9 +198,22 @@ in
               lib.optionalString vhost.internalOnly (mkAccessControl cfg.internalSources)
               + vhost.extraConfig;
             enableACME = vhost.enableACME && vhost.useACMEHost == null;
-            locations."/" = lib.mkIf (vhost.proxyPass != null) {
-              inherit (vhost) proxyPass proxyWebsockets;
-            };
+            locations =
+              {
+                "/" = lib.mkIf (vhost.proxyPass != null) {
+                  inherit (vhost) proxyPass proxyWebsockets;
+                  recommendedProxySettings = false;
+                  extraConfig = "include ${proxyHeaders};";
+                };
+              }
+              // lib.genAttrs vhost.ssoBypass (_: {
+                inherit (vhost) proxyPass proxyWebsockets;
+                recommendedProxySettings = false;
+                extraConfig = ''
+                  auth_request off;
+                  include ${proxyHeaders};
+                '';
+              });
           }
           // lib.optionalAttrs (vhost.useACMEHost != null) {
             inherit (vhost) useACMEHost;

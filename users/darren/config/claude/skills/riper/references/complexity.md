@@ -1,18 +1,12 @@
 # Complexity & Execution-Mode Reference
 
-Supporting reference for the `riper` skill. Not a skill itself — it is
-consulted as documentation (see `../SKILL.md` GATE and Execution Mode),
-so it no longer carries a description into every system prompt.
+Supporting reference for the `riper` skill's GATE and Execution Mode, read as
+documentation rather than loaded as a skill.
 
 # Complexity Gate
 
-Assess task complexity and route to appropriate workflow.
-
-## When to Use
-
-- Start of any development task
-- When `/fix` is invoked
-- When determining if strict RIPER is needed
+Assess task complexity at the start of any development task and route it to
+direct action or strict RIPER.
 
 ## Assessment Criteria
 
@@ -83,7 +77,7 @@ Gate also recommends execution pattern:
 | Pattern    | When                                        | Reason                                                |
 | ---------- | ------------------------------------------- | ----------------------------------------------------- |
 | `direct`   | TRIVIAL/SIMPLE                              | No RIPER needed                                       |
-| `subagent` | MEDIUM/COMPLEX, single-layer                | Sequential RIPER with domain agents                   |
+| `subagent` | MEDIUM/COMPLEX, single-layer                | Sequential RIPER; subagents for scoped file sets      |
 | `team`     | COMPLEX + cross-layer                       | Parallel execution with agent team                    |
 | `workflow` | COMPLEX (score ≥ 8) + highly parallelisable | Dynamic workflow — orchestration codified as a script |
 

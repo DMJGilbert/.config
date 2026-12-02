@@ -9,7 +9,7 @@ paths:
 
 ## Style
 
-- Format with `alejandra` (auto-applied via hooks)
+- Format with `alejandra` (auto-applied after edits in repos that configure it)
 - Prefer attribute sets over let bindings where possible
 - Use `lib.mkIf` for conditional configurations
 - Use `lib.mkOption` with proper types
@@ -30,7 +30,7 @@ paths:
 
 ## Comments
 
-Comments are the exception — see `CLAUDE.md` § Comments for what earns one.
+Comments are the exception — see `~/.claude/conventions.md` § Comments for what earns one.
 
 - Option `description` is the documentation surface (see Module Design); a `#` comment is not a substitute for it
 - Reserve `#` comments for what the expression cannot show: why an input is pinned, why an override exists, the upstream issue a workaround tracks — link it

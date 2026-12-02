@@ -1,23 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Quality Gate — runs on Claude Code session Stop / TeammateIdle events.
-# Only runs checks if uncommitted changes exist.
-# Exit code 2 feeds errors back to Claude for fixing.
-# Set QUALITY_GATE_ENFORCE=1 to make the gate blocking (exit 1).
+# Quality Gate — runs on the Claude Code Stop event.
+# Only runs checks if the working tree has changes, untracked files included.
+# Failures exit 2, which blocks the stop and feeds stderr back to Claude.
 # Set QUALITY_GATE_VERBOSE=1 to keep successful tool output (default: quiet on success).
-# Set QUALITY_GATE_FULL=1 to include expensive checks (nix flake check).
-
-FIX_MODE=0
-while [[ $# -gt 0 ]]; do
-  case $1 in
-    --fix)
-      FIX_MODE=1
-      shift
-      ;;
-    *) shift ;;
-  esac
-done
 
 # Claude Code delivers the hook payload as JSON on stdin. When a Stop hook
 # blocks (exit 2), the next Stop carries stop_hook_active=true — if we block
@@ -33,17 +20,38 @@ if [ ! -t 0 ]; then
   fi
 fi
 
-ENFORCE_MODE="${QUALITY_GATE_ENFORCE:-0}"
 VERBOSE="${QUALITY_GATE_VERBOSE:-0}"
 
 if ! git rev-parse --git-dir &>/dev/null; then
   exit 0
 fi
 
-# Only run if there are uncommitted changes vs HEAD (covers staged + unstaged).
-if git diff --quiet HEAD 2>/dev/null; then
+changed_files=$(
+  git diff --name-only HEAD 2>/dev/null || true
+  git ls-files --others --exclude-standard 2>/dev/null || true
+)
+if [[ -z $changed_files ]]; then
   exit 0
 fi
+
+# The gate fires on every Stop, so a tree left dirty across many turns would
+# rebuild and retest on each reply. Fingerprint the working-tree state and skip
+# when it matches the last completed run from this directory, pass or fail.
+fingerprint=$(
+  {
+    git diff HEAD 2>/dev/null || true
+    git ls-files --others --exclude-standard -z 2>/dev/null |
+      xargs -0 git hash-object -- 2>/dev/null || true
+  } | shasum | cut -d' ' -f1
+)
+state_dir="${TMPDIR:-/tmp}/claude-quality-gate"
+state_file="$state_dir/$(printf '%s' "$PWD" | shasum | cut -d' ' -f1)"
+if [[ -f $state_file && "$(cat "$state_file")" == "$fingerprint" ]]; then
+  exit 0
+fi
+record_run() {
+  mkdir -p "$state_dir" && printf '%s' "$fingerprint" >"$state_file"
+}
 
 # Failed tools accumulate here; each entry: "<tool> (exit <N>)"
 declare -a failed_tools=()
@@ -68,42 +76,27 @@ run_check() {
 }
 
 echo "Running quality checks..."
-changed_files=$(git diff --name-only HEAD 2>/dev/null || echo "")
 
 # === Nix ===
 if echo "$changed_files" | grep -q '\.nix$'; then
   echo "  Checking Nix..."
-  if command -v treefmt &>/dev/null; then
-    if [[ $FIX_MODE == "1" ]]; then
-      treefmt 2>&1 || true
-    else
-      run_check "treefmt (formatting)" treefmt --fail-on-change
-    fi
+  # Only the repo's own treefmt config: without one, treefmt walks up to the
+  # global ~/treefmt.toml and reformats repos that never opted in.
+  repo_root=$(git rev-parse --show-toplevel)
+  if command -v treefmt &>/dev/null && [[ -f $repo_root/treefmt.toml || -f $repo_root/.treefmt.toml ]]; then
+    run_check "treefmt (formatting)" treefmt --fail-on-change
   fi
   if command -v statix &>/dev/null; then
-    if [[ $FIX_MODE == "1" ]]; then
-      statix fix . 2>&1 || true
-    else
-      run_check "statix" statix check .
-    fi
-  fi
-  # nix flake check fully evaluates every configuration — minutes of wall-clock
-  # on every Stop event. Opt in with QUALITY_GATE_FULL=1; treefmt + statix cover
-  # the fast path and the real check happens at deploy.
-  if [[ ${QUALITY_GATE_FULL:-0} == "1" ]] && command -v nix &>/dev/null && [[ -f flake.nix ]]; then
-    run_check "nix flake check" nix flake check
+    run_check "statix" statix check .
   fi
 fi
 
 # === Rust ===
+# clippy runs a full `cargo check` build itself.
 if echo "$changed_files" | grep -q '\.rs$'; then
   echo "  Checking Rust..."
-  if command -v cargo &>/dev/null; then
-    if [[ $FIX_MODE == "1" ]]; then
-      cargo fmt 2>&1 || true
-    fi
+  if command -v cargo &>/dev/null && [[ -f Cargo.toml ]]; then
     run_check "cargo clippy" cargo clippy --quiet -- -D warnings
-    run_check "cargo check" cargo check
   fi
 fi
 
@@ -111,12 +104,17 @@ fi
 if echo "$changed_files" | grep -qE '\.(ts|tsx)$'; then
   echo "  Checking TypeScript..."
   if [[ -f package.json ]] && command -v npx &>/dev/null; then
-    if [[ $FIX_MODE == "1" ]]; then
-      npx eslint . --fix --quiet 2>&1 || true
-    else
+    # ESLint 9+ refuses to run without a flat config, and `npx eslint` would
+    # download it into a project that never chose it; lint only where configured.
+    eslint_configs=(eslint.config.*)
+    if [[ -e ${eslint_configs[0]} ]]; then
       run_check "eslint" npx eslint . --quiet
     fi
-    run_check "tsc" npx tsc --noEmit
+    # Only the project's own TypeScript: `npx tsc` in a project without it
+    # fetches npm's unrelated `tsc` package and fails.
+    if [[ -x node_modules/.bin/tsc ]]; then
+      run_check "tsc" node_modules/.bin/tsc --noEmit
+    fi
   fi
 fi
 
@@ -124,9 +122,6 @@ fi
 if echo "$changed_files" | grep -q '\.dart$'; then
   echo "  Checking Dart..."
   if command -v dart &>/dev/null; then
-    if [[ $FIX_MODE == "1" ]]; then
-      dart fix --apply 2>&1 || true
-    fi
     run_check "dart analyze" dart analyze
   fi
 fi
@@ -155,6 +150,7 @@ if echo "$changed_files" | grep -q '\.dart$' && [[ -f pubspec.yaml ]]; then
 fi
 
 # === Report ===
+record_run
 if ((${#failed_tools[@]} > 0)); then
   {
     echo ""
@@ -168,12 +164,7 @@ if ((${#failed_tools[@]} > 0)); then
     echo "--- detailed output ---"
     printf '%s\n' "${logs[@]}"
   } >&2
-
-  if [[ $ENFORCE_MODE == "1" ]]; then
-    exit 1
-  else
-    exit 2
-  fi
+  exit 2
 fi
 
 echo "Quality gate passed"

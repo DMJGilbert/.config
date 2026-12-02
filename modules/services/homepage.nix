@@ -89,18 +89,21 @@ in
                     type = "jellyfin";
                     url = "http://127.0.0.1:8096";
                     key = "{{HOMEPAGE_VAR_JELLYFIN_API_KEY}}";
+                    # Jellyfin 10.12+ dropped the /emby routes and api_key
+                    # query auth that version 1 uses.
+                    version = 2;
                     enableBlocks = true;
                     enableNowPlaying = true;
                   };
                 };
               }
               {
-                Jellyseerr = {
+                Seerr = {
                   href = "https://jellyseerr.gilberts.one";
                   description = "Media Requests";
-                  icon = "jellyseerr.svg";
+                  icon = "seerr.svg";
                   widget = {
-                    type = "jellyseerr";
+                    type = "seerr";
                     url = "http://127.0.0.1:5055";
                     key = "{{HOMEPAGE_VAR_JELLYSEERR_API_KEY}}";
                   };
@@ -110,7 +113,8 @@ in
                 Dispatcharr = {
                   href = "https://dispatcharr.gilberts.one";
                   description = "IPTV Stream Proxy";
-                  icon = "mdi-television-play";
+                  icon = "dispatcharr.svg";
+                  siteMonitor = "http://127.0.0.1:9191";
                 };
               }
             ];
@@ -121,7 +125,8 @@ in
                 iPlayarr = {
                   href = "https://iplayarr.gilberts.one";
                   description = "BBC iPlayer Bridge";
-                  icon = "bbc-iplayer.png";
+                  icon = "sh-iplayarr.svg";
+                  siteMonitor = "http://127.0.0.1:4404/ping";
                 };
               }
               {
@@ -129,6 +134,7 @@ in
                   href = "https://pinchflat.gilberts.one";
                   description = "YouTube Archiver";
                   icon = "pinchflat.png";
+                  siteMonitor = "http://127.0.0.1:8945";
                 };
               }
               {
@@ -188,7 +194,7 @@ in
                 "Technitium DNS" = {
                   href = "https://dns.gilberts.one";
                   description = "DNS & Ad Blocking";
-                  icon = "technitium-dns-server.svg";
+                  icon = "technitium.svg";
                   widget = {
                     type = "technitium";
                     url = "http://127.0.0.1:5380";
@@ -206,6 +212,14 @@ in
                     url = "http://127.0.0.1:3001";
                     slug = "home";
                   };
+                };
+              }
+              {
+                "Pocket ID" = {
+                  href = "https://auth.gilberts.one";
+                  description = "Passkey Sign-in";
+                  icon = "pocket-id.svg";
+                  siteMonitor = "http://127.0.0.1:1411";
                 };
               }
             ];
@@ -239,8 +253,10 @@ in
               }
               {
                 "Zigbee2MQTT" = {
+                  href = "https://zigbee2mqtt.gilberts.one";
                   description = "Zigbee Gateway";
-                  icon = "zigbee2mqtt.png";
+                  icon = "zigbee2mqtt.svg";
+                  siteMonitor = "http://127.0.0.1:8080";
                 };
               }
             ];

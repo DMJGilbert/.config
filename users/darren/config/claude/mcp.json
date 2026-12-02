@@ -4,14 +4,10 @@
       "command": "npx",
       "args": [
         "-y",
-        "mcp-knowledge-graph",
+        "mcp-knowledge-graph@1.3.2",
         "--memory-path",
         "${HOME}/.local/share/claude-memory/"
       ]
-    },
-    "context7": {
-      "command": "npx",
-      "args": ["-y", "@upstash/context7-mcp@latest"]
     },
     "obsidian": {
       "command": "uvx",

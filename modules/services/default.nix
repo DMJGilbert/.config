@@ -6,7 +6,7 @@
     ./home-assistant
     ./impermanence.nix
     ./jellyfin.nix
-    ./jellyseerr.nix
+    ./seerr.nix
     ./matter-server.nix
     ./media-storage.nix
     ./nginx.nix
@@ -21,5 +21,7 @@
     ./iplayarr.nix
     ./media-transcode.nix
     ./pinchflat.nix
+    ./pocket-id.nix
+    ./sso.nix
   ];
 }
